@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasPortal.Application.Common.Interfaces;
@@ -74,5 +76,30 @@ public sealed class DashboardController : ControllerBase
             MonthlyTarget = user?.MonthlyTarget ?? 0m,
             ProfitTarget = user?.ProfitTarget ?? 0m
         });
+    }
+
+    /// <summary>Gets the authenticated salesman's salary wallet summary and statement from Accounts Portal.</summary>
+    [HttpGet("profile/salary-wallet")]
+    [ProducesResponseType(typeof(SalesmanSalaryWalletResponse), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetProfileSalaryWallet(
+        [FromQuery] int? month = null,
+        [FromQuery] int? year = null,
+        [FromQuery] string? type = null,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId is not { } userId)
+            return Unauthorized();
+
+        var agentsApiClient = HttpContext.RequestServices.GetService<IAgentsApiClient>();
+        if (agentsApiClient == null)
+        {
+            return Ok(new SalesmanSalaryWalletResponse(false, null, new List<SalesmanSalaryWalletTransactionResponse>()));
+        }
+
+        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+        var result = await agentsApiClient.GetStaffSalaryWalletAsync(userId, user?.Email, month, year, type, ct);
+
+        return Ok(result ?? new SalesmanSalaryWalletResponse(false, null, new List<SalesmanSalaryWalletTransactionResponse>()));
     }
 }

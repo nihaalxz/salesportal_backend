@@ -42,6 +42,14 @@ public interface IAgentsApiClient
     Task<(bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)> CheckSalesReturnAsync(string serviceType, string serviceId, CancellationToken ct = default);
     Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default);
     Task<string?> GetBookingApproverAsync(string serviceType, string bookingId, string? docNumber = null, CancellationToken ct = default);
+    Task<TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletResponse?> GetStaffSalaryWalletAsync(
+        long userId,
+        string? email,
+        int? month = null,
+        int? year = null,
+        string? type = null,
+        CancellationToken ct = default)
+        => Task.FromResult<TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletResponse?>(null);
 }
 
 public record BookingSupplierPaymentSummary(

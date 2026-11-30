@@ -444,6 +444,16 @@ public sealed class AgentsApiClient : IAgentsApiClient
         public long? SalesmanId { get; set; }
     }
 
+    private List<string> BuildAccountsPortalCandidateBaseUrls()
+    {
+        var candidateBaseUrls = new List<string>();
+        var configured = _config["AccountsPortal:BaseUrl"];
+        if (!string.IsNullOrWhiteSpace(configured)) candidateBaseUrls.Add(configured.TrimEnd('/'));
+        if (!candidateBaseUrls.Contains("http://localhost:5028")) candidateBaseUrls.Add("http://localhost:5028");
+        if (!candidateBaseUrls.Contains("https://accountstexas.runasp.net")) candidateBaseUrls.Add("https://accountstexas.runasp.net");
+        return candidateBaseUrls;
+    }
+
     public async Task<string?> GetBookingApproverAsync(string serviceType, string bookingId, string? docNumber = null, CancellationToken ct = default)
     {
         var cacheKey = $"approver:{serviceType}:{bookingId}:{docNumber}";
@@ -452,13 +462,7 @@ public sealed class AgentsApiClient : IAgentsApiClient
             return cachedApprover;
         }
 
-        var candidateBaseUrls = new List<string>();
-        var configured = _config["AccountsPortal:BaseUrl"];
-        if (!string.IsNullOrWhiteSpace(configured)) candidateBaseUrls.Add(configured.TrimEnd('/'));
-        if (!candidateBaseUrls.Contains("http://localhost:5028")) candidateBaseUrls.Add("http://localhost:5028");
-        if (!candidateBaseUrls.Contains("https://accountstexas.runasp.net")) candidateBaseUrls.Add("https://accountstexas.runasp.net");
-
-        foreach (var baseUrl in candidateBaseUrls)
+        foreach (var baseUrl in BuildAccountsPortalCandidateBaseUrls())
         {
             try
             {
@@ -496,6 +500,66 @@ public sealed class AgentsApiClient : IAgentsApiClient
         return null;
     }
 
+    public async Task<TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletResponse?> GetStaffSalaryWalletAsync(
+        long userId,
+        string? email,
+        int? month = null,
+        int? year = null,
+        string? type = null,
+        CancellationToken ct = default)
+    {
+        foreach (var baseUrl in BuildAccountsPortalCandidateBaseUrls())
+        {
+            try
+            {
+                using var client = _httpClientFactory.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(5);
+                client.DefaultRequestHeaders.Add("X-OPS-KEY", ApiKey);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+                var query = $"portalType=Sales&portalUserId={userId}";
+                if (!string.IsNullOrWhiteSpace(email))
+                    query += $"&email={Uri.EscapeDataString(email)}";
+                if (month.HasValue)
+                    query += $"&month={month.Value}";
+                if (year.HasValue)
+                    query += $"&year={year.Value}";
+                if (!string.IsNullOrWhiteSpace(type) && !string.Equals(type, "all", StringComparison.OrdinalIgnoreCase))
+                    query += $"&type={Uri.EscapeDataString(type)}";
+
+                var response = await client.GetAsync($"{baseUrl}/api/public/payroll/staff-wallet?{query}", cts.Token);
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    return new TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletResponse(false, null, []);
+                }
+
+                if (response.IsSuccessStatusCode)
+                {
+                    var statement = await response.Content.ReadFromJsonAsync<AccountsStaffWalletStatementDto>(cancellationToken: cts.Token);
+                    if (statement?.Profile != null)
+                    {
+                        return new TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletResponse(
+                            true,
+                            statement.Profile,
+                            statement.Transactions ?? []);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Try next base URL
+            }
+        }
+
+        return null;
+    }
+
     private sealed record ApproverResponseDto(string? AccountantName);
+
+    private sealed record AccountsStaffWalletStatementDto(
+        TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryProfileSummaryResponse? Profile,
+        List<TexasPortal.Contracts.Sales.Dashboard.SalesmanSalaryWalletTransactionResponse>? Transactions);
 
 }
