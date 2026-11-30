@@ -304,6 +304,45 @@ public sealed class InternalOperationsController : ControllerBase
         return result is null ? NotFound() : Ok(result);
     }
 
+    [HttpPut("heads/{id:long}")]
+    [ProducesResponseType(typeof(HeadDetailResponse), 200)]
+    [ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(404)]
+    public async Task<IActionResult> UpdateHead(
+        [FromRoute] long id,
+        [FromBody] UpdateHeadRequest request,
+        CancellationToken ct = default)
+    {
+        var handler = HttpContext.RequestServices.GetRequiredService<TexasPortal.Application.Sales.Heads.UpdateHead.UpdateHeadHandler>();
+        var result = await handler.HandleAsync(
+            new TexasPortal.Application.Sales.Heads.UpdateHead.UpdateHeadCommand(0, id, request, IsInternalOperations: true),
+            ct);
+
+        return result.Status switch
+        {
+            TexasPortal.Application.Sales.Heads.UpdateHead.UpdateHeadResultStatus.Success => Ok(result.Response),
+            TexasPortal.Application.Sales.Heads.UpdateHead.UpdateHeadResultStatus.ValidationError =>
+                BadRequest(new
+                {
+                    Message = result.Errors != null
+                        ? string.Join(" ", System.Linq.Enumerable.SelectMany(result.Errors.Values, v => v))
+                        : "Validation failed.",
+                    Errors = result.Errors
+                }),
+            TexasPortal.Application.Sales.Heads.UpdateHead.UpdateHeadResultStatus.NotFound =>
+                NotFound(new { Message = $"Head #{id} not found." }),
+            _ => BadRequest(new { Message = "Failed to update head." })
+        };
+    }
+
+    [HttpDelete("heads/{id:long}")]
+    [ProducesResponseType(204)]
+    [ProducesResponseType(401), ProducesResponseType(404)]
+    public async Task<IActionResult> DeleteHead([FromRoute] long id, CancellationToken ct = default)
+    {
+        var deleted = await _writeService.DeleteHeadAsync(id, ct);
+        return deleted ? NoContent() : NotFound(new { Message = $"Head #{id} not found." });
+    }
+
     [HttpGet("heads/{id:long}/ledger")]
     [ProducesResponseType(typeof(PagedResponse<HeadLedgerEntryResponse>), 200)]
     [ProducesResponseType(401)]

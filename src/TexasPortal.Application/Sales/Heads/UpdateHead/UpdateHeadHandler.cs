@@ -56,20 +56,22 @@ public sealed class UpdateHeadHandler
                 errors["email"] = ["Invalid email format."];
         }
 
-        if (string.IsNullOrWhiteSpace(request.Nationality))
-            errors["nationality"] = ["Nationality is required."];
-        else if (request.Nationality.Length > 100)
+        var cleanNationality = string.IsNullOrWhiteSpace(request.Nationality) ? "Bahraini" : request.Nationality.Trim();
+        if (cleanNationality.Length > 100)
             errors["nationality"] = ["Nationality must not exceed 100 characters."];
 
-        if (string.IsNullOrWhiteSpace(request.Address))
+        if (!command.IsInternalOperations && string.IsNullOrWhiteSpace(request.Address))
             errors["address"] = ["Address is required."];
 
         if (errors.Count > 0)
             return UpdateHeadResult.ValidationError(errors);
 
-        // Find Head owned by the salesman
+        // Find Head (Salesman path requires ownership; internal operations may update any non-deleted head)
         var head = await _db.Heads
-            .FirstOrDefaultAsync(h => h.Id == command.HeadId && h.CreatedBy == command.CurrentUserId && h.DeletedAt == null, ct);
+            .FirstOrDefaultAsync(h =>
+                h.Id == command.HeadId &&
+                h.DeletedAt == null &&
+                (command.IsInternalOperations || h.CreatedBy == command.CurrentUserId), ct);
 
         if (head == null)
             return UpdateHeadResult.NotFound();
@@ -101,8 +103,8 @@ public sealed class UpdateHeadHandler
         head.Type = typeLower;
         head.MobileNo = request.MobileNo.Trim();
         head.Email = request.Email.Trim();
-        head.Nationality = request.Nationality.Trim();
-        head.Address = request.Address.Trim();
+        head.Nationality = cleanNationality;
+        head.Address = request.Address?.Trim() ?? string.Empty;
         head.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);

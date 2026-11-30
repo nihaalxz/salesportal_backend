@@ -16,6 +16,6 @@ public sealed record UpdateHeadRequest(
     string Type,
     string MobileNo,
     string Email,
-    string Nationality,
-    string Address
+    string? Nationality = null,
+    string? Address = null
 );
