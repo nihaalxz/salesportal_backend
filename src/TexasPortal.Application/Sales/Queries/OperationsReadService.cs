@@ -2828,8 +2828,13 @@ public sealed class OperationsReadService : IOperationsReadService
 
     // Global queries for Customer Heads
     // Global queries for Customer Heads & Agents
-    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+    public Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
         int page, int pageSize, string? search, string? type = null, long? salesmanId = null, CancellationToken ct = default)
+        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy: null, sortOrder: null, ct);
+
+    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+        int page, int pageSize, string? search, string? type, long? salesmanId,
+        string? sortBy, string? sortOrder, CancellationToken ct = default)
     {
         var q = _db.Heads.AsNoTracking().Where(h => h.DeletedAt == null);
         if (salesmanId.HasValue && salesmanId.Value > 0)
@@ -2859,7 +2864,40 @@ public sealed class OperationsReadService : IOperationsReadService
             q = q.Where(h => h.Type.ToLower() == filterType);
         }
 
-        q = q.OrderByDescending(h => h.CreatedAt);
+        var normalizedSortBy = (sortBy ?? string.Empty).Trim().ToLowerInvariant();
+        var isAsc = string.Equals((sortOrder ?? string.Empty).Trim(), "asc", StringComparison.OrdinalIgnoreCase);
+
+        q = normalizedSortBy switch
+        {
+            "id" => isAsc
+                ? q.OrderBy(h => h.Id)
+                : q.OrderByDescending(h => h.Id),
+            "name" or "firstname" => isAsc
+                ? q.OrderBy(h => h.FirstName).ThenBy(h => h.LastName).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.FirstName).ThenByDescending(h => h.LastName).ThenByDescending(h => h.Id),
+            "lastname" => isAsc
+                ? q.OrderBy(h => h.LastName).ThenBy(h => h.FirstName).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.LastName).ThenByDescending(h => h.FirstName).ThenByDescending(h => h.Id),
+            "contact" or "email" => isAsc
+                ? q.OrderBy(h => h.Email ?? h.MobileNo ?? string.Empty).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.Email ?? h.MobileNo ?? string.Empty).ThenByDescending(h => h.Id),
+            "mobileno" or "mobile" or "phone" => isAsc
+                ? q.OrderBy(h => h.MobileNo ?? string.Empty).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.MobileNo ?? string.Empty).ThenByDescending(h => h.Id),
+            "address" => isAsc
+                ? q.OrderBy(h => h.Address ?? string.Empty).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.Address ?? string.Empty).ThenByDescending(h => h.Id),
+            "salesman" or "salesmanname" => isAsc
+                ? q.OrderBy(h => h.Creator != null ? h.Creator.Name : string.Empty).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.Creator != null ? h.Creator.Name : string.Empty).ThenByDescending(h => h.Id),
+            "wallet" or "balance" => isAsc
+                ? q.OrderBy(h => h.Wallet).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.Wallet).ThenByDescending(h => h.Id),
+            "createdat" or "" => isAsc
+                ? q.OrderBy(h => h.CreatedAt).ThenBy(h => h.Id)
+                : q.OrderByDescending(h => h.CreatedAt).ThenByDescending(h => h.Id),
+            _ => q.OrderByDescending(h => h.CreatedAt).ThenByDescending(h => h.Id)
+        };
 
         var total = await q.CountAsync(ct);
         var items = await q
