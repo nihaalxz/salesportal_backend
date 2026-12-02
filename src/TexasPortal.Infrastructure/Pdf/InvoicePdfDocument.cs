@@ -286,8 +286,7 @@ public class InvoicePdfDocument : IDocument
                 {
                     sigCol.Item().AlignRight().Column(innerSig =>
                     {
-                        innerSig.Item().Width(120).LineHorizontal(0.5f).LineColor("#94a3b8");
-                        innerSig.Item().PaddingTop(3).AlignCenter().Text("Signature").FontSize(8.5f).FontColor("#64748b");
+                        innerSig.Item().PaddingTop(12).AlignRight().Text("This is computer generated document no signature required").Italic().FontSize(8f).FontColor("#64748b");
                     });
                 });
             });

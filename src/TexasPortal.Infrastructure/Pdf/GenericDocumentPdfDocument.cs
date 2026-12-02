@@ -348,12 +348,8 @@ public class GenericDocumentPdfDocument : IDocument
 
                 row.RelativeItem().Column(sigCol =>
                 {
-                    sigCol.Item().AlignRight().Column(innerSig =>
-                    {
-                        innerSig.Item().AlignRight().Text($"For : {_model.Options.CompanyName}").FontSize(8f).FontColor("#334155");
-                        innerSig.Item().PaddingTop(22).Width(120).LineHorizontal(0.5f).LineColor("#94a3b8");
-                        innerSig.Item().PaddingTop(3).AlignCenter().Text("Authorized Signature").Bold().FontSize(8.5f).FontColor("#0f172a");
-                    });
+                    sigCol.Item().AlignRight().Text($"For : {_model.Options.CompanyName}").FontSize(8f).FontColor("#334155");
+                    sigCol.Item().PaddingTop(8).AlignRight().Text("This is computer generated document no signature required").Italic().FontSize(7.5f).FontColor("#64748b");
                 });
             });
         });

@@ -228,24 +228,14 @@ public class QuotationPdfDocument : IDocument
     {
         container.Row(row =>
         {
-            // Left: Authorized Signature
             row.RelativeItem().Column(col =>
             {
                 col.Item().Text($"For : {CompanyName}").FontSize(8f).FontColor("#334155");
-                col.Item().PaddingTop(24);
-                col.Item().Width(140).LineHorizontal(0.5f).LineColor("#94a3b8");
-                col.Item().PaddingTop(3).Text("Authorized Representative").Bold().FontSize(8.5f).FontColor(DarkTextColor);
             });
 
-            // Right: Client Acceptance Signature
             row.RelativeItem().Column(col =>
             {
-                col.Item().PaddingTop(34);
-                col.Item().AlignRight().Column(inner =>
-                {
-                    inner.Item().Width(140).LineHorizontal(0.5f).LineColor("#94a3b8");
-                    inner.Item().PaddingTop(3).AlignCenter().Text("Client Acceptance / Signature").Bold().FontSize(8.5f).FontColor(DarkTextColor);
-                });
+                col.Item().AlignRight().Text("This is computer generated document no signature required").Italic().FontSize(7.5f).FontColor("#64748b");
             });
         });
     }
