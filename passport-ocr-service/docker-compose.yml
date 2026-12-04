@@ -1,12 +1,11 @@
 services:
   passport-ocr:
     build:
-      context: ./passport-ocr-service
+      context: .
       dockerfile: Dockerfile
-    container_name: texas-passport-ocr
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8090:8090"
+    expose:
+      - "8090"
     environment:
       - PORT=8090
       # Optional: set matching value in TexasPortal.Api PassportOcr__ApiKey
