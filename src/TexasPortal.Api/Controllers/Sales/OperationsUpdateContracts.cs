@@ -146,3 +146,5 @@ public record BatchDocNumberLookupItem(string? ServiceType, string? ExternalRefe
 public record BatchDocNumberResponseItem(string? ServiceType, string? ExternalReference, string? DocumentNumber);
 public record UpdateBookingProcessingStatusInternalRequest(string? Status, bool? IsDealClosed = null, bool? OperationClosed = null, bool? IsOperationClosed = null);
 public record UpdateBookingOperationClosedRequest(bool? OperationClosed = null, bool? IsOperationClosed = null);
+public record DealCancelBookingInternalRequest(long ProcessedByUserId = 0, string? Reason = null, decimal AdditionalDeduction = 0m);
+public record OperatorCompleteVisaWorkInternalRequest(long ProcessedBy = 0);

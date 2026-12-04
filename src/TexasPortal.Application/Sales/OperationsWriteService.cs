@@ -28,6 +28,32 @@ public record RejectVisaResult(
     string? ErrorMessage = null
 );
 
+public record DealCancelBookingResult(
+    bool Success,
+    int StatusCode,
+    string ServiceType,
+    long EntityId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    bool OperationClosed,
+    decimal RecreditedAmount,
+    string? RecipientType,
+    long? RecipientId,
+    string? Message = null,
+    decimal ApprovedSupplierCost = 0m,
+    decimal AdditionalDeduction = 0m
+);
+
+public record OperatorCompleteVisaWorkResult(
+    bool Success,
+    int StatusCode,
+    long VisaId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    decimal ApprovedInitialFee,
+    string? Message = null
+);
+
 public class ApplicationFile
 {
     public Stream Stream { get; set; } = null!;
@@ -63,6 +89,9 @@ public interface IOperationsWriteService
 
     Task<bool> UpdateReceiptPaymentStatusAsync(long id, string status, CancellationToken ct);
     Task<bool> DeleteHeadAsync(long id, CancellationToken ct = default);
+    Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, CancellationToken ct = default);
+    Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, decimal additionalDeduction, CancellationToken ct = default);
+    Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
 }
 
 public sealed class OperationsWriteService : IOperationsWriteService
@@ -210,7 +239,7 @@ public sealed class OperationsWriteService : IOperationsWriteService
         var path = await SaveFileAsync(visaDoc, "visa_documents", ct);
 
         booking.ProcessingStatus = "approved";
-        booking.VisaDocument = path;
+        if (!string.IsNullOrWhiteSpace(path)) booking.VisaDocument = path;
         booking.ApprovalNote = note;
         booking.UpdatedAt = DateTime.UtcNow;
 
@@ -849,5 +878,522 @@ END CATCH;
 ";
         await _db.ExecuteSqlRawAsync(sql, [id], ct);
         return true;
+    }
+
+    public Task<DealCancelBookingResult> DealCancelBookingAsync(
+        string serviceType,
+        long id,
+        long processedBy,
+        string? reason,
+        CancellationToken ct = default)
+        => DealCancelBookingAsync(serviceType, id, processedBy, reason, 0m, ct);
+
+    public async Task<DealCancelBookingResult> DealCancelBookingAsync(
+        string serviceType,
+        long id,
+        long processedBy,
+        string? reason,
+        decimal additionalDeduction,
+        CancellationToken ct = default)
+    {
+        if (additionalDeduction < 0m)
+        {
+            return new DealCancelBookingResult(false, 400, serviceType ?? "", id, null, "", false, 0m, null, null, "Additional deduction cannot be negative.");
+        }
+        var normType = (serviceType ?? string.Empty).ToLowerInvariant().Replace("-", "_");
+        var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+
+        async Task<DealCancelBookingResult> ExecuteCoreAsync(CancellationToken txCt)
+        {
+            string? docNumber;
+            string? clientType;
+            long? headId;
+            long? agentId;
+            decimal payableAmount;
+            string? currentProcessingStatus;
+            bool isOperationClosed;
+            long notifyUserId;
+            string notifyDesc;
+            string profitBookingType;
+            string queueType;
+            string refType;
+            string ledgerServiceType;
+            string notifyEntityType;
+
+            SalesVisaApplication? visa = null;
+            VfsAppointment? vfs = null;
+            HolidayPackage? holiday = null;
+
+            switch (normType)
+            {
+                case "visa" or "visas" or "visa_application":
+                    visa = await _db.SalesVisaApplications
+                        .Include(x => x.Applicants)
+                        .FirstOrDefaultAsync(x => x.Id == id, txCt);
+                    if (visa == null) return new DealCancelBookingResult(false, 404, "Visa", id, null, "", false, 0m, null, null, "Booking not found.");
+                    docNumber = visa.DocumentNumber;
+                    clientType = visa.ClientType;
+                    headId = visa.HeadId;
+                    agentId = visa.AgentId;
+                    payableAmount = visa.PayableAmount;
+                    currentProcessingStatus = visa.ProcessingStatus;
+                    isOperationClosed = visa.OperationClosed;
+                    notifyUserId = visa.UserId;
+                    notifyDesc = visa.VisaPackName ?? "Visa Application";
+                    profitBookingType = "Visa";
+                    queueType = "visa";
+                    refType = ReferenceTypes.Visa;
+                    ledgerServiceType = "visa_application_deal_cancellation";
+                    notifyEntityType = "visa_application";
+                    break;
+
+                case "vfs" or "vfs_appointment" or "vfs_appointments":
+                    vfs = await _db.VfsAppointments.FirstOrDefaultAsync(x => x.Id == id && x.DeletedAt == null, txCt);
+                    if (vfs == null) return new DealCancelBookingResult(false, 404, "VFS", id, null, "", false, 0m, null, null, "Booking not found.");
+                    docNumber = vfs.DocumentNumber;
+                    clientType = vfs.ClientType;
+                    headId = vfs.HeadId;
+                    agentId = vfs.AgentId;
+                    payableAmount = vfs.PayableAmount;
+                    currentProcessingStatus = vfs.ProcessingStatus;
+                    isOperationClosed = vfs.OperationClosed;
+                    notifyUserId = vfs.CreatedBy;
+                    notifyDesc = $"{vfs.Name} - {vfs.Country}";
+                    profitBookingType = "VFS";
+                    queueType = "vfs";
+                    refType = ReferenceTypes.Vfs;
+                    ledgerServiceType = "vfs_appointment_deal_cancellation";
+                    notifyEntityType = "vfs_appointment";
+                    break;
+
+                case "holiday" or "holiday_package" or "holiday_packages":
+                    holiday = await _db.HolidayPackages.FirstOrDefaultAsync(x => x.Id == id && x.DeletedAt == null, txCt);
+                    if (holiday == null) return new DealCancelBookingResult(false, 404, "Holiday", id, null, "", false, 0m, null, null, "Booking not found.");
+                    docNumber = holiday.DocumentNumber;
+                    clientType = holiday.ClientType;
+                    headId = holiday.HeadId;
+                    agentId = holiday.AgentId;
+                    payableAmount = holiday.PayableAmount;
+                    currentProcessingStatus = holiday.ProcessingStatus;
+                    isOperationClosed = holiday.OperationClosed;
+                    notifyUserId = holiday.CreatedBy;
+                    notifyDesc = $"{holiday.PassengerName} - {holiday.Country}";
+                    profitBookingType = "Holiday";
+                    queueType = "holiday";
+                    refType = ReferenceTypes.Holiday;
+                    ledgerServiceType = "holiday_package_deal_cancellation";
+                    notifyEntityType = "holiday_package";
+                    break;
+
+                default:
+                    return new DealCancelBookingResult(false, 400, serviceType ?? "", id, null, "", false, 0m, null, null, $"Deal cancellation is not supported for service type: {serviceType}");
+            }
+
+            if (string.Equals(currentProcessingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                return new DealCancelBookingResult(false, 409, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, "This booking has already been deal cancelled.");
+            }
+
+            if (isOperationClosed)
+            {
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, "Cannot deal cancel an operationally closed booking.");
+            }
+
+            var isCancellableStatus =
+                string.Equals(currentProcessingStatus, "pending", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "under review", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "under_review", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase);
+
+            if (!isCancellableStatus)
+            {
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, or operator work complete (current: {currentProcessingStatus}).");
+            }
+
+            static bool IsApprovedFee(string? status, long? accountsPaymentId) =>
+                accountsPaymentId.HasValue ||
+                string.Equals(status, "verified", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status, "posted", StringComparison.OrdinalIgnoreCase);
+
+            async Task<decimal> ComputeApprovedFeesAsync<T>(
+                IQueryable<T> query,
+                Func<T, ReconciledFeeItem> toItem,
+                Func<List<ReconciledFeeItem>, Task<SupplierCostReconciliationResult>> reconcileAsync,
+                Func<T, decimal> amountSelector,
+                Func<T, string?> statusSelector,
+                Func<T, long?> accountsIdSelector)
+            {
+                var fees = await query.ToListAsync(txCt);
+                decimal reconciledApproved = 0m;
+                try
+                {
+                    var recResult = await reconcileAsync(fees.Select(toItem).ToList());
+                    reconciledApproved = recResult.ApprovedSupplierCost;
+                    fees = await query.ToListAsync(txCt);
+                }
+                catch
+                {
+                    // Non-fatal: fall back to locally recorded/verified fees
+                }
+
+                var localApproved = fees
+                    .Where(f => IsApprovedFee(statusSelector(f), accountsIdSelector(f)))
+                    .Sum(amountSelector);
+                return Math.Max(localApproved, reconciledApproved);
+            }
+
+            decimal approvedGovtFees = 0m;
+            if (visa != null)
+            {
+                var applicantIds = visa.Applicants.Select(a => a.Id).ToList();
+                if (applicantIds.Count > 0)
+                {
+                    approvedGovtFees = await ComputeApprovedFeesAsync(
+                        _db.SalesVisaGovtFees.Where(g => applicantIds.Contains(g.SalesVisaApplicantId)),
+                        f => new ReconciledFeeItem(f.Id, f.Amount, f.Description, f.PaymentReference, f.Status),
+                        items => _reconciliationService.ReconcileVisaFeesAsync(visa.Id, items, txCt),
+                        f => f.Amount,
+                        f => f.Status,
+                        f => f.AccountsPaymentId);
+                }
+            }
+            else if (vfs != null)
+            {
+                approvedGovtFees = await ComputeApprovedFeesAsync(
+                    _db.VfsAppointmentGovtFees.Where(g => g.VfsAppointmentId == vfs.Id),
+                    f => new ReconciledFeeItem(f.Id, f.Amount, "Government Fee", f.PaymentReference, f.Status),
+                    items => _reconciliationService.ReconcileVfsFeesAsync(vfs.Id, items, txCt),
+                    f => f.Amount,
+                    f => f.Status,
+                    f => f.AccountsPaymentId);
+            }
+            else if (holiday != null)
+            {
+                approvedGovtFees = await ComputeApprovedFeesAsync(
+                    _db.HolidayPackageGovtFees.Where(g => g.HolidayPackageId == holiday.Id),
+                    f => new ReconciledFeeItem(f.Id, f.Amount, f.Description, f.PaymentReference, f.Status),
+                    items => _reconciliationService.ReconcileHolidayFeesAsync(holiday.Id, items, txCt),
+                    f => f.Amount,
+                    f => f.Status,
+                    f => f.AccountsPaymentId);
+            }
+
+            decimal maxAllowedDeduction = Math.Max(0m, payableAmount - approvedGovtFees);
+            if (visa == null && additionalDeduction > 0m)
+            {
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, "Additional deduction is currently supported for Visa bookings only.");
+            }
+            if (additionalDeduction > maxAllowedDeduction)
+            {
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Additional deduction ({additionalDeduction:N3} BHD) cannot exceed the remaining refundable amount ({maxAllowedDeduction:N3} BHD).");
+            }
+
+            decimal appliedDeduction = visa != null ? additionalDeduction : 0m;
+            decimal netRecredit = Math.Max(0m, payableAmount - approvedGovtFees - appliedDeduction);
+
+            bool isAgent = string.Equals(clientType, "agent", StringComparison.OrdinalIgnoreCase) ||
+                           (!headId.HasValue && agentId.HasValue);
+
+            Head? head = null;
+            if (!isAgent && headId.HasValue)
+            {
+                head = await _db.Heads.FirstOrDefaultAsync(h => h.Id == headId.Value && h.DeletedAt == null, txCt);
+                if (head == null)
+                {
+                    return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Associated customer head #{headId.Value} was not found.");
+                }
+            }
+            else if (!isAgent || !agentId.HasValue)
+            {
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, "Deal cancellation recredit requires a linked customer head or agent.");
+            }
+
+            var effectiveDocNo = docNumber ?? $"{profitBookingType.ToUpperInvariant()}-{id}";
+            var deductionParts = new List<string>();
+            if (approvedGovtFees > 0m)
+            {
+                deductionParts.Add($"approved supplier/govt fee: {approvedGovtFees:N3} BHD");
+            }
+            if (appliedDeduction > 0m)
+            {
+                deductionParts.Add($"additional deduction: {appliedDeduction:N3} BHD");
+            }
+            var feeNote = deductionParts.Count > 0
+                ? $" (Payable: {payableAmount:N3} BHD minus {string.Join(", ", deductionParts)})"
+                : "";
+            var description = string.IsNullOrWhiteSpace(cleanReason)
+                ? $"Deal cancellation refund for {profitBookingType} booking {effectiveDocNo}. Recredited net amount: {netRecredit:N3} BHD{feeNote}."
+                : $"Deal cancellation refund for {profitBookingType} booking {effectiveDocNo}. Recredited net amount: {netRecredit:N3} BHD{feeNote}. Reason: {cleanReason}";
+
+            if (head != null && netRecredit > 0m)
+            {
+                await _customerAccountCommandService.ProcessRefundAsync(
+                    head.Id,
+                    netRecredit,
+                    effectiveDocNo,
+                    processedBy,
+                    description,
+                    correlationId: $"deal-cancel-{profitBookingType.ToLowerInvariant()}-{id}",
+                    ct: txCt);
+
+                _db.HeadLedgers.Add(new HeadLedger
+                {
+                    HeadId = head.Id,
+                    ServiceType = ledgerServiceType,
+                    ServiceId = id,
+                    Debit = 0m,
+                    Credit = netRecredit,
+                    Description = description,
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else if (isAgent && agentId.HasValue && netRecredit > 0m)
+            {
+                var openAgentReceivables = await _db.CreditReceivables
+                    .Where(r => r.AgentId == agentId.Value &&
+                                r.BookingNumber == effectiveDocNo &&
+                                r.Status != Domain.Enums.ReceivableStatus.Closed &&
+                                r.Status != Domain.Enums.ReceivableStatus.Cancelled)
+                    .ToListAsync(txCt);
+
+                decimal remainingRecredit = netRecredit;
+                foreach (var rec in openAgentReceivables)
+                {
+                    if (remainingRecredit <= 0m) break;
+                    var deduction = Math.Min(rec.CachedOutstandingAmount, remainingRecredit);
+                    rec.CachedOutstandingAmount -= deduction;
+                    remainingRecredit -= deduction;
+
+                    if (rec.CachedOutstandingAmount <= 0m)
+                    {
+                        rec.Status = Domain.Enums.ReceivableStatus.Closed;
+                        rec.ClosedDate = DateTime.UtcNow;
+                    }
+                    else
+                    {
+                        rec.Status = Domain.Enums.ReceivableStatus.PartiallyPaid;
+                    }
+
+                    _db.ReceivableTransactions.Add(new ReceivableTransaction
+                    {
+                        ReceivableId = rec.Id,
+                        TransactionType = Domain.Enums.CreditTransactionType.CreditNote,
+                        Amount = -deduction,
+                        CorrelationId = $"deal-cancel-agent-{profitBookingType.ToLowerInvariant()}-{id}",
+                        ReferenceId = effectiveDocNo,
+                        TransactionDate = DateTime.UtcNow,
+                        CreatedBy = processedBy,
+                        Remarks = $"Deal cancellation applied to open receivable #{rec.Id}"
+                    });
+                }
+
+                await _agentsApiClient.CreditAgentWalletAsync(agentId.Value, netRecredit, description, txCt);
+            }
+
+            if (visa != null)
+            {
+                visa.ProcessingStatus = "Deal Cancelled";
+                visa.OperationClosed = true;
+                visa.ExpectedSupplierCost = approvedGovtFees;
+                visa.RejectionFee = appliedDeduction;
+                visa.Profit = appliedDeduction;
+                if (visa.Applicants != null && visa.Applicants.Count > 0)
+                {
+                    decimal appCost = approvedGovtFees / visa.Applicants.Count;
+                    decimal appProfit = appliedDeduction / visa.Applicants.Count;
+                    foreach (var app in visa.Applicants)
+                    {
+                        app.ExpectedSupplierCost = appCost;
+                        app.Profit = appProfit;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(cleanReason)) visa.RefundNote = cleanReason;
+                visa.UpdatedAt = DateTime.UtcNow;
+            }
+            else if (vfs != null)
+            {
+                vfs.ProcessingStatus = "Deal Cancelled";
+                vfs.OperationClosed = true;
+                vfs.ExpectedSupplierCost = approvedGovtFees;
+                vfs.Profit = 0m;
+                vfs.UpdatedAt = DateTime.UtcNow;
+            }
+            else if (holiday != null)
+            {
+                holiday.ProcessingStatus = "Deal Cancelled";
+                holiday.OperationClosed = true;
+                holiday.ExpectedSupplierCost = approvedGovtFees;
+                holiday.Profit = 0m;
+                holiday.UpdatedAt = DateTime.UtcNow;
+            }
+
+            await _db.SaveChangesAsync(txCt);
+
+            try
+            {
+                await _profitService.FinalizeRejectionProfitAsync(profitBookingType, id, appliedDeduction, txCt);
+            }
+            catch
+            {
+                // Non-fatal if profit service record doesn't exist
+            }
+
+            if (head != null)
+            {
+                await _ledgerNotificationService.PublishLedgerChangedAsync(refType, id.ToString(), head.Id, cancellationToken: txCt);
+                await _walletNotificationService.PublishWalletChangedAsync(refType, id.ToString(), head.Id, head.Type, cancellationToken: txCt);
+                await _outstandingNotificationService.PublishOutstandingChangedAsync(refType, id.ToString(), head.Id, "customer", cancellationToken: txCt);
+            }
+            else if (isAgent && agentId.HasValue)
+            {
+                await _walletNotificationService.PublishWalletChangedAsync(refType, id.ToString(), agentId.Value, "agent", cancellationToken: txCt);
+                await _outstandingNotificationService.PublishOutstandingChangedAsync(refType, id.ToString(), agentId.Value, "agent", cancellationToken: txCt);
+            }
+
+            await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(refType, id.ToString(), queueType, includeOperationsRole: true, cancellationToken: txCt);
+
+            await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+                _db, notifyUserId, notifyEntityType, id, "Deal Cancelled", netRecredit,
+                notifyDesc, txCt, docNumber);
+
+            return new DealCancelBookingResult(
+                Success: true,
+                StatusCode: 200,
+                ServiceType: profitBookingType,
+                EntityId: id,
+                DocumentNumber: docNumber,
+                ProcessingStatus: "Deal Cancelled",
+                OperationClosed: true,
+                RecreditedAmount: netRecredit,
+                RecipientType: isAgent ? "agent" : "customer",
+                RecipientId: isAgent ? agentId : headId,
+                ApprovedSupplierCost: approvedGovtFees,
+                AdditionalDeduction: appliedDeduction
+            );
+        }
+
+        if (!string.Equals(_db.Database.ProviderName, "Microsoft.EntityFrameworkCore.InMemory", StringComparison.OrdinalIgnoreCase))
+        {
+            var strategy = _db.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
+            {
+                using var tx = await _db.Database.BeginTransactionAsync(ct);
+                var result = await ExecuteCoreAsync(ct);
+                if (result.Success)
+                {
+                    await tx.CommitAsync(ct);
+                }
+                else
+                {
+                    await tx.RollbackAsync(ct);
+                }
+                return result;
+            });
+        }
+
+        return await ExecuteCoreAsync(ct);
+    }
+
+    public async Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications
+            .Include(v => v.Applicants)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
+
+        if (booking == null)
+        {
+            return new OperatorCompleteVisaWorkResult(false, 404, id, null, "", 0m, "Visa application not found.");
+        }
+
+        if (booking.OperationClosed)
+        {
+            return new OperatorCompleteVisaWorkResult(false, 400, id, booking.DocumentNumber, booking.ProcessingStatus ?? "", 0m, "Cannot complete operator work on an operationally closed visa.");
+        }
+
+        var currentStatus = (booking.ProcessingStatus ?? string.Empty).Trim();
+        var normStatus = currentStatus.ToLowerInvariant().Replace("_", " ");
+        if (normStatus == "operator work complete")
+        {
+            return new OperatorCompleteVisaWorkResult(false, 409, id, booking.DocumentNumber, currentStatus, 0m, "Operator work is already marked complete for this visa application.");
+        }
+
+        if (normStatus is not ("under review" or "processing"))
+        {
+            return new OperatorCompleteVisaWorkResult(false, 400, id, booking.DocumentNumber, currentStatus, 0m, $"Operator work can only be completed while status is under review or processing (current: {booking.ProcessingStatus}).");
+        }
+
+        var applicantIds = booking.Applicants.Select(a => a.Id).ToList();
+        var localFees = applicantIds.Count > 0
+            ? await _db.SalesVisaGovtFees.Where(g => applicantIds.Contains(g.SalesVisaApplicantId)).ToListAsync(ct)
+            : new List<SalesVisaGovtFee>();
+
+        decimal reconciledApproved = 0m;
+        try
+        {
+            var recInput = localFees.Select(f => new ReconciledFeeItem(
+                f.Id, f.Amount, f.Description, f.PaymentReference, f.Status
+            )).ToList();
+            var recResult = await _reconciliationService.ReconcileVisaFeesAsync(booking.Id, recInput, ct);
+            reconciledApproved = recResult.ApprovedSupplierCost;
+            if (applicantIds.Count > 0)
+            {
+                localFees = await _db.SalesVisaGovtFees
+                    .Where(g => applicantIds.Contains(g.SalesVisaApplicantId))
+                    .ToListAsync(ct);
+            }
+        }
+        catch
+        {
+            // Non-fatal fallback to already-synced fee statuses
+        }
+
+        static bool IsAccountsApprovedStatus(string? status) =>
+            string.Equals(status, "verified", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "posted", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "success", StringComparison.OrdinalIgnoreCase);
+
+        var approvedInitialFee = Math.Max(
+            localFees.Where(f => f.Amount > 0m && IsAccountsApprovedStatus(f.Status)).Sum(f => f.Amount),
+            reconciledApproved);
+
+        if (approvedInitialFee <= 0m)
+        {
+            return new OperatorCompleteVisaWorkResult(
+                false,
+                400,
+                id,
+                booking.DocumentNumber,
+                currentStatus,
+                0m,
+                "Initial government fee payment must be approved by Accounts Portal before marking Operator Work Complete.");
+        }
+
+        booking.ProcessingStatus = "Operator Work Complete";
+        booking.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        return new OperatorCompleteVisaWorkResult(
+            true,
+            200,
+            booking.Id,
+            booking.DocumentNumber,
+            booking.ProcessingStatus,
+            approvedInitialFee,
+            "Operator work completed and handed off to Receptionist for approval/rejection."
+        );
     }
 }

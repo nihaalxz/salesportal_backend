@@ -1010,6 +1010,17 @@ public sealed class InternalOperationsController : ControllerBase
         var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == applicant.SalesVisaApplicationId, ct);
         if (booking == null) return NotFound("Application not found.");
 
+        if (booking.OperationClosed)
+        {
+            return BadRequest(new { message = "Cannot update a closed visa application." });
+        }
+
+        var normProcStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        if (normProcStatus is "operator work complete" or "approved" or "rejected" or "completed" or "deal cancelled")
+        {
+            return BadRequest(new { message = "Operator processing and initial fee entry are locked at the current status. Subsequent payments are handled in Accounts Portal." });
+        }
+
         if (!string.IsNullOrWhiteSpace(request.VisaAppId))
         {
             var trimmedRef = request.VisaAppId.Trim();
@@ -1019,6 +1030,12 @@ public sealed class InternalOperationsController : ControllerBase
             {
                 return BadRequest($"Government Application / Ref No '{trimmedRef}' is already used by another visa application.");
             }
+        }
+
+        var govtFees = GetEffectiveGovtFees(request.GovtFees);
+        if (request.IsAdditive || govtFees.Count > 1)
+        {
+            return BadRequest(new { message = "Operations only records the initial government fee payment. Subsequent payments must be processed in the Accounts Portal." });
         }
 
         var allApplicants = await _db.SalesVisaApplicants
@@ -1033,28 +1050,25 @@ public sealed class InternalOperationsController : ControllerBase
             app.UpdatedAt = DateTime.UtcNow;
         }
 
-        var isAlreadyApproved = string.Equals(booking.ProcessingStatus, "approved", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(booking.ProcessingStatus, "completed", StringComparison.OrdinalIgnoreCase)
-            || !string.IsNullOrWhiteSpace(booking.ApprovalNote)
-            || !string.IsNullOrWhiteSpace(booking.VisaDocument);
-
-        if (isAlreadyApproved)
-        {
-            booking.ProcessingStatus = "approved";
-        }
-        else
-        {
-            booking.ProcessingStatus = "under review";
-        }
+        booking.ProcessingStatus = "under review";
         booking.UpdatedAt = DateTime.UtcNow;
 
         var agentsApiClient = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Queries.IAgentsApiClient>();
-        var govtFees = GetEffectiveGovtFees(request.GovtFees);
 
         var existingVisaFees = await _db.SalesVisaGovtFees
             .Where(g => g.SalesVisaApplicantId == firstApplicantId)
             .OrderBy(g => g.Id)
             .ToListAsync(ct);
+
+        if (govtFees.Count > 0 && existingVisaFees.Any(f =>
+            string.Equals(f.Status, "verified", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.Status, "paid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.Status, "approved", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.Status, "posted", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(f.Status, "success", StringComparison.OrdinalIgnoreCase)))
+        {
+            return BadRequest(new { message = "The initial government fee payment is already approved in Accounts Portal. Subsequent payments must be made in Accounts Portal." });
+        }
 
         var updatedRowKeys = new HashSet<string>();
 
@@ -1189,6 +1203,25 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok();
     }
 
+    [HttpPost("sales-visa/applications/{id:long}/operator-complete")]
+    public async Task<IActionResult> CompleteOperatorVisaWork(long id, [FromBody] OperatorCompleteVisaWorkInternalRequest? request, CancellationToken ct)
+    {
+        var result = await _writeService.CompleteOperatorVisaWorkAsync(id, request?.ProcessedBy ?? 0, ct);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode, new { message = result.Message });
+        }
+
+        return Ok(new
+        {
+            success = true,
+            visaId = result.VisaId,
+            documentNumber = result.DocumentNumber,
+            processingStatus = result.ProcessingStatus,
+            approvedInitialFee = result.ApprovedInitialFee
+        });
+    }
+
     [HttpPost("sales-visa/applications/{id:long}/approve")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> ApproveVisa(long id, [FromForm] ApproveVisaRequest request, CancellationToken ct)
@@ -1196,26 +1229,97 @@ public sealed class InternalOperationsController : ControllerBase
         var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
         if (booking == null) return NotFound();
 
+        if (booking.OperationClosed)
+        {
+            return BadRequest(new { message = "Cannot approve a closed visa application." });
+        }
+
+        var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        var isAlreadyApproved = normStatus == "approved";
+        if (normStatus != "operator work complete" && !isAlreadyApproved)
+        {
+            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete (current: {booking.ProcessingStatus})." });
+        }
+
         var path = await SaveFileAsync(request.VisaDocument, "visa_documents", ct);
 
         booking.ProcessingStatus = "approved";
-        booking.VisaDocument = path;
-        booking.ApprovalNote = request.DescNote;
+        if (!string.IsNullOrWhiteSpace(path)) booking.VisaDocument = path;
+        if (!string.IsNullOrWhiteSpace(request.DescNote) || !isAlreadyApproved) booking.ApprovalNote = request.DescNote;
         booking.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
 
-        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
-            _db, booking.UserId, "visa_application", id, "approved", booking.PayableAmount,
-            $"{booking.VisaPackName}", ct, booking.DocumentNumber);
+        if (!isAlreadyApproved)
+        {
+            await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+                _db, booking.UserId, "visa_application", id, "approved", booking.PayableAmount,
+                $"{booking.VisaPackName}", ct, booking.DocumentNumber);
+        }
 
         return Ok();
+    }
+
+    [HttpPost("sales-visa/applications/{id:long}/visa-document")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> UploadVisaDocument(
+        long id,
+        [FromForm] Microsoft.AspNetCore.Http.IFormFile? visaDocument,
+        [FromForm] Microsoft.AspNetCore.Http.IFormFile? visa_document,
+        [FromForm] Microsoft.AspNetCore.Http.IFormFile? file,
+        CancellationToken ct)
+    {
+        var docFile = visaDocument ?? visa_document ?? file;
+        if (docFile == null || docFile.Length == 0)
+        {
+            return BadRequest(new { message = "Please select a Visa Document file to upload." });
+        }
+
+        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null) return NotFound(new { message = "Visa application not found." });
+
+        if (booking.IsDealClosed)
+        {
+            return BadRequest(new { message = "Cannot upload visa document on a closed deal." });
+        }
+
+        var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        if (normStatus != "approved")
+        {
+            return BadRequest(new { message = $"Visa document upload is only enabled when status is Approved (current: {booking.ProcessingStatus})." });
+        }
+
+        var path = await SaveFileAsync(docFile, "visa_documents", ct);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return BadRequest(new { message = "Failed to save uploaded visa document." });
+        }
+
+        booking.VisaDocument = path;
+        booking.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new { success = true, id = booking.Id, visaDocument = booking.VisaDocument });
     }
 
     [HttpPost("sales-visa/applications/{id:long}/reject")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> RejectVisa(long id, [FromForm] RejectVisaRequest request, CancellationToken ct)
     {
+        var existing = await _db.SalesVisaApplications.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (existing == null) return NotFound();
+
+        if (existing.OperationClosed)
+        {
+            return BadRequest(new { message = "Cannot reject a closed visa application." });
+        }
+
+        var normStatus = (existing.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        if (normStatus != "operator work complete" && normStatus != "rejected")
+        {
+            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete (current: {existing.ProcessingStatus})." });
+        }
+
         ApplicationFile? rejectionDoc = null;
         if (request.RejectionDocument != null)
         {
@@ -3025,6 +3129,38 @@ public sealed class InternalOperationsController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
         return Ok(new { success = true, serviceType, id, operationClosed = targetClosed });
+    }
+
+    [HttpPost("bookings/{serviceType}/{id:long}/deal-cancel")]
+    public async Task<IActionResult> DealCancelBooking(string serviceType, long id, [FromBody] DealCancelBookingInternalRequest? request, CancellationToken ct)
+    {
+        var result = await _writeService.DealCancelBookingAsync(
+            serviceType,
+            id,
+            request?.ProcessedByUserId ?? 0,
+            request?.Reason,
+            request?.AdditionalDeduction ?? 0m,
+            ct);
+
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode, new { message = result.Message });
+        }
+
+        return Ok(new
+        {
+            success = true,
+            serviceType = result.ServiceType,
+            id = result.EntityId,
+            documentNumber = result.DocumentNumber,
+            processingStatus = result.ProcessingStatus,
+            operationClosed = result.OperationClosed,
+            recreditedAmount = result.RecreditedAmount,
+            approvedSupplierCost = result.ApprovedSupplierCost,
+            additionalDeduction = result.AdditionalDeduction,
+            recipientType = result.RecipientType,
+            recipientId = result.RecipientId
+        });
     }
 
     /// <summary>Updates applicant personal information (name, nationality, passport) from operational portal.</summary>

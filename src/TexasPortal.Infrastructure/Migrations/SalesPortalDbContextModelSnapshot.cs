@@ -2238,6 +2238,9 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("nvarchar(30)")
                         .HasColumnName("document_number");
 
+                    b.Property<string>("ExternalReference")
+                        .HasColumnType("nvarchar(450)");
+
                     b.Property<long?>("HeadId")
                         .HasColumnType("bigint")
                         .HasColumnName("head_id");
@@ -2288,6 +2291,9 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("nvarchar(255)")
                         .HasColumnName("service");
 
+                    b.Property<string>("Source")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -2304,6 +2310,11 @@ namespace TexasPortal.Infrastructure.Migrations
 
                     b.HasIndex("DocumentNumber")
                         .IsUnique();
+
+                    b.HasIndex("ExternalReference")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Receipts_ExternalReference")
+                        .HasFilter("[ExternalReference] IS NOT NULL");
 
                     b.HasIndex("HeadId");
 
@@ -3486,6 +3497,89 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.ToTable("users", (string)null);
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.UserEmailAccount", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("DisplayName")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("EmailAddress")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("EncryptedAccessToken")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("EncryptedPassword")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("EncryptedRefreshToken")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ImapHost")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<int?>("ImapPort")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("ImapUseSsl")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Preset")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("SmtpHost")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<int?>("SmtpPort")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("SmtpUseSsl")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("TokenExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "EmailAddress")
+                        .IsUnique()
+                        .HasDatabaseName("IX_UserEmailAccounts_UserId_EmailAddress");
+
+                    b.ToTable("user_email_accounts", (string)null);
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.VfsApplicant", b =>
                 {
                     b.Property<long>("Id")
@@ -3707,11 +3801,6 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Property<long?>("SupplierId")
                         .HasColumnType("bigint")
                         .HasColumnName("supplier_id");
-
-                    b.Property<string>("SupplierName")
-                        .HasMaxLength(255)
-                        .HasColumnType("nvarchar(255)")
-                        .HasColumnName("supplier_name");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("datetime2")
@@ -4268,6 +4357,17 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Navigation("Creator");
 
                     b.Navigation("Head");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.UserEmailAccount", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.VfsApplicant", b =>

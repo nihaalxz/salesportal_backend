@@ -1,0 +1,627 @@
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using TexasPortal.Application.Common.Interfaces;
+using TexasPortal.Application.Sales;
+using TexasPortal.Application.Sales.Accounts;
+using TexasPortal.Application.Sales.Profit;
+using TexasPortal.Application.Sales.Queries;
+using TexasPortal.Application.Sales.Receivables;
+using TexasPortal.Application.Sales.Services;
+using TexasPortal.Contracts.Common;
+using TexasPortal.Contracts.Sales.Bookings;
+using TexasPortal.Contracts.Sales.Dashboard;
+using TexasPortal.Contracts.Sales.Heads;
+using TexasPortal.Contracts.Sales.Receipts;
+using TexasPortal.Domain.Entities;
+using TexasPortal.Domain.Enums;
+using TexasPortal.Domain.Services;
+using TexasPortal.Infrastructure.Persistence;
+using Xunit;
+
+namespace TexasPortal.UnitTests.Sales;
+
+public class DealCancellationTests
+{
+    private static SalesPortalDbContext CreateInMemoryDb()
+    {
+        var options = new DbContextOptionsBuilder<SalesPortalDbContext>()
+            .UseInMemoryDatabase($"DealCancelTests_{Guid.NewGuid():N}")
+            .Options;
+        return new SalesPortalDbContext(options);
+    }
+
+    private sealed class FakeQueueNotification : IOperationalQueueNotificationService
+    {
+        public Task PublishOperationalQueueChangedAsync(string referenceType, string referenceId, string queueType, long? assignedUserId = null, bool includeOperationsRole = true, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class FakeLedgerNotification : ILedgerNotificationService
+    {
+        public Task PublishLedgerChangedAsync(string referenceType, string referenceId, long? headId = null, long? agentId = null, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task PublishLedgerChangedTargetsAsync(string referenceType, string referenceId, IEnumerable<LedgerTarget> targets, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class FakeWalletNotification : IWalletNotificationService
+    {
+        public Task PublishWalletChangedAsync(string referenceType, string referenceId, long ownerId, string ownerType, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task PublishWalletChangedTargetsAsync(string referenceType, string referenceId, IEnumerable<WalletOwnerTarget> targets, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class FakeOutstandingNotification : IOutstandingNotificationService
+    {
+        public Task PublishOutstandingChangedAsync(string referenceType, string referenceId, long ownerId, string ownerType, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task PublishOutstandingChangedTargetsAsync(string referenceType, string referenceId, IEnumerable<OutstandingOwnerTarget> targets, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class FakeReconciliationService : ISupplierCostReconciliationService
+    {
+        public Task<SupplierCostReconciliationResult> ReconcileVisaFeesAsync(long visaApplicationId, List<ReconciledFeeItem> localFees, CancellationToken ct = default)
+            => Task.FromResult(new SupplierCostReconciliationResult("Visa", visaApplicationId.ToString(), 0m, 0m, localFees));
+
+        public Task<SupplierCostReconciliationResult> ReconcileVfsFeesAsync(long vfsAppointmentId, List<ReconciledFeeItem> localFees, CancellationToken ct = default)
+            => Task.FromResult(new SupplierCostReconciliationResult("VFS", vfsAppointmentId.ToString(), 0m, 0m, localFees));
+
+        public Task<SupplierCostReconciliationResult> ReconcileHolidayFeesAsync(long holidayPackageId, List<ReconciledFeeItem> localFees, CancellationToken ct = default)
+            => Task.FromResult(new SupplierCostReconciliationResult("Holiday", holidayPackageId.ToString(), 0m, 0m, localFees));
+    }
+
+    private sealed class FakeAgentsClient : IAgentsApiClient
+    {
+        public List<(long AgentId, decimal Amount, string Description)> Credits { get; } = new();
+
+        public Task CreditAgentWalletAsync(long agentId, decimal amount, string description, CancellationToken ct)
+        {
+            Credits.Add((agentId, amount, description));
+            return Task.CompletedTask;
+        }
+
+        public Task DebitAgentWalletAsync(long agentId, decimal amount, string description, CancellationToken ct) => Task.CompletedTask;
+        public Task<List<HeadLookupResponse>> GetAgentsAsync(long salesmanId, string? search, int limit, CancellationToken ct) => Task.FromResult(new List<HeadLookupResponse>());
+        public Task<HeadLookupResponse?> GetAgentByIdAsync(long agentId, CancellationToken ct) => Task.FromResult<HeadLookupResponse?>(null);
+        public Task<List<BankResponse>> GetBanksAsync(CancellationToken ct) => Task.FromResult(new List<BankResponse>());
+        public Task<List<SupplierResponse>> GetSuppliersAsync(CancellationToken ct) => Task.FromResult(new List<SupplierResponse>());
+        public Task<List<VisaCountryMasterResponse>> GetVisaCountriesAsync(CancellationToken ct = default) => Task.FromResult(new List<VisaCountryMasterResponse>());
+        public Task<List<VisaPackageMasterResponse>> GetVisaPackagesAsync(long? countryId = null, CancellationToken ct = default) => Task.FromResult(new List<VisaPackageMasterResponse>());
+        public Task<PagedResponse<HeadLedgerEntryResponse>> GetAgentLedgerAsync(long agentId, int page, int pageSize, CancellationToken ct) => Task.FromResult(PagedResponse<HeadLedgerEntryResponse>.Create([], 0, page, pageSize));
+        public Task CreateGovtSupplierPaymentAsync(long supplierId, decimal amount, string? referenceNumber, string? externalReference, string? serviceType, string? description, long? createdByUserId = null, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SyncGovtSupplierPaymentsAsync(string externalReference, string serviceType, long? createdByUserId, List<GovtFeeSyncItem> fees, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<(bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)> CheckSalesReturnAsync(string serviceType, string serviceId, CancellationToken ct = default) => Task.FromResult((false, (decimal?)null, false, (decimal?)null));
+        public Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default) => Task.FromResult<BookingSupplierPaymentSummary?>(null);
+        public Task<string?> GetBookingApproverAsync(string serviceType, string bookingId, string? docNumber = null, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    }
+
+    private sealed class NoopProfitService : ISalesmanProfitService
+    {
+        public Task<SalesmanProfitRecord> CreateEstimatedProfitRecordAsync(long salesmanId, string bookingType, long bookingId, string? documentNumber, decimal payableAmount, decimal estimatedSupplierCost, bool isInhouse, DateTime bookingCreatedAt, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> FinalizeOrUpdateProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> FinalizeOrUpdateProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> UnfinalizeProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> UnfinalizeProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> RecordRejectionProfitAsync(long bookingId, decimal rejectionFee, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> FinalizeRejectionProfitAsync(string bookingType, long bookingId, decimal rejectionFee, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitAdjustment> AddAdjustmentAsync(SalesmanProfitAdjustmentRequest request, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> ReconcileProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> ReconcileProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<ProfitReconciliationResult> ReconcileProfitDetailsAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ProfitDetailResponse?> GetProfitDetailAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<ProfitDetailResponse?>(null);
+        public Task<decimal> GetTotalProfitAsync(long salesmanId, CancellationToken ct = default) => Task.FromResult(0m);
+        public Task<decimal> GetMonthlyProfitAsync(long salesmanId, int year, int month, CancellationToken ct = default) => Task.FromResult(0m);
+        public Task<SalesmanProfitSummary> GetProfitSummaryAsync(long salesmanId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanServiceProfitSummary> GetProfitSummaryByServiceAsync(long salesmanId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> GetBookingProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> GetBookingProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<IEnumerable<SalesmanProfitItemDto>> GetSalesmanProfitItemDtosAsync(long salesmanId, DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default) => Task.FromResult<IEnumerable<SalesmanProfitItemDto>>([]);
+        public Task<IEnumerable<SalesmanProfitRecord>> GetSalesmanProfitRecordsAsync(long salesmanId, DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default) => Task.FromResult<IEnumerable<SalesmanProfitRecord>>([]);
+        public Task EnsureSalesmanProfitRecordsAsync(long salesmanId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<BackfillReport> BackfillAllProfitRecordsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    private static OperationsWriteService CreateWriteService(SalesPortalDbContext db, FakeAgentsClient agentsClient)
+    {
+        var querySvc = new CustomerAccountQueryService(db, agentsClient);
+        var recSvc = new ReceivableService(db, null!);
+        var cmdSvc = new CustomerAccountCommandService(db, new PaymentAllocationEngine(), querySvc, recSvc, agentsClient);
+
+        return new OperationsWriteService(
+            db,
+            new FakeQueueNotification(),
+            new FakeReconciliationService(),
+            new FakeLedgerNotification(),
+            new FakeWalletNotification(),
+            new NoopProfitService(),
+            agentsClient,
+            cmdSvc,
+            new FakeOutstandingNotification());
+    }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_CustomerPendingVisa_RecreditsHeadAndReceivables_AndKeepsDealClosedUntouched()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 10, FirstName = "Ali", LastName = "Test", Email = "a@ex.com", MobileNo = "123", Address = "Manama", Balance = 50m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 21,
+            DocumentNumber = "TXSVISA-0021",
+            UserId = 1,
+            ClientType = "customer",
+            HeadId = 10,
+            ProcessingStatus = "pending",
+            PaymentStatus = "success",
+            PayableAmount = 120m,
+            Profit = 30m,
+            IsDealClosed = false,
+            OperationClosed = false
+        });
+        db.CreditReceivablesDbSet.Add(new CreditReceivable
+        {
+            Id = 1,
+            BookingId = "21",
+            BookingNumber = "TXSVISA-0021",
+            BookingModule = BookingModule.Visa,
+            HeadId = 10,
+            HeadType = HeadType.Customer,
+            SalesmanId = 1,
+            TotalAmount = 120m,
+            CachedOutstandingAmount = 120m,
+            Status = ReceivableStatus.Open
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+        var res = await svc.DealCancelBookingAsync("visa", 21, 99, "Customer cancelled deal", CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Equal("Deal Cancelled", res.ProcessingStatus);
+        Assert.True(res.OperationClosed);
+        Assert.Equal(120m, res.RecreditedAmount);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(21L);
+        Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
+        Assert.True(visa.OperationClosed);
+        Assert.False(visa.IsDealClosed);
+        Assert.Equal(0m, visa.Profit);
+
+        var head = await db.HeadsDbSet.FindAsync(10L);
+        Assert.Equal(170m, head!.Balance);
+
+        var rec = await db.CreditReceivablesDbSet.FindAsync(1L);
+        Assert.Equal(0m, rec!.CachedOutstandingAmount);
+        Assert.Equal(ReceivableStatus.Closed, rec.Status);
+
+        var ledger = await db.HeadLedgersDbSet.FirstOrDefaultAsync(l => l.HeadId == 10 && l.ServiceType == "visa_application_deal_cancellation");
+        Assert.NotNull(ledger);
+        Assert.Equal(120m, ledger!.Credit);
+
+        // Repeat call blocked
+        var dup = await svc.DealCancelBookingAsync("visa", 21, 99, "Duplicate", CancellationToken.None);
+        Assert.False(dup.Success);
+        Assert.Equal(409, dup.StatusCode);
+    }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_AgentPendingHolidayAndVfs_RecreditsAgentWallet()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HolidayPackagesDbSet.Add(new HolidayPackage
+        {
+            Id = 1,
+            DocumentNumber = "TXSHOL-0001",
+            CreatedBy = 1,
+            ClientType = "agent",
+            Agent = "Agency Alpha",
+            AgentId = 77,
+            Prefix = "Mr",
+            PassengerName = "John Doe",
+            Supplier = "Direct",
+            Country = "Turkey",
+            Days = 5,
+            PaymentMode = "wallet",
+            PaymentStatus = "success",
+            ProcessingStatus = "pending",
+            PayableAmount = 450m,
+            Profit = 80m
+        });
+        db.VfsAppointmentsDbSet.Add(new VfsAppointment
+        {
+            Id = 8,
+            DocumentNumber = "TXSVFS-0008",
+            CreatedBy = 1,
+            ClientType = "walkin",
+            HeadId = null,
+            AgentId = null,
+            Prefix = "Ms",
+            Name = "Walkin User",
+            Supplier = "Direct",
+            Country = "UK",
+            VisaType = "Tourist",
+            PaymentMode = "cash",
+            PaymentStatus = "success",
+            ProcessingStatus = "pending",
+            PayableAmount = 60m
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+
+        var holRes = await svc.DealCancelBookingAsync("holiday", 1, 99, "Agent requested cancel", CancellationToken.None);
+        Assert.True(holRes.Success);
+        Assert.Single(agentsClient.Credits);
+        Assert.Equal((77L, 450m), (agentsClient.Credits[0].AgentId, agentsClient.Credits[0].Amount));
+
+        var walkinRes = await svc.DealCancelBookingAsync("vfs", 8, 99, "Walkin", CancellationToken.None);
+        Assert.False(walkinRes.Success);
+        Assert.Equal(400, walkinRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_UnderReviewVisa_DeductsApprovedFees_AndIgnoresRecordedFees()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 20, FirstName = "Sara", LastName = "Head", Email = "s@ex.com", MobileNo = "123", Address = "Manama", Balance = 10m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 22,
+            DocumentNumber = "TXSVISA-0022",
+            UserId = 1,
+            ClientType = "customer",
+            HeadId = 20,
+            ProcessingStatus = "under review",
+            PaymentStatus = "success",
+            PayableAmount = 120m,
+            ExpectedSupplierCost = 55m,
+            Profit = 65m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 2201, FName = "Sara", LName = "App" }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.AddRange(
+            new SalesVisaGovtFee
+            {
+                Id = 1,
+                SalesVisaApplicantId = 2201,
+                Amount = 35m,
+                Description = "Approved Embassy Fee",
+                Status = "verified",
+                AccountsPaymentId = 5001
+            },
+            new SalesVisaGovtFee
+            {
+                Id = 2,
+                SalesVisaApplicantId = 2201,
+                Amount = 20m,
+                Description = "Unapproved Draft Fee",
+                Status = "recorded",
+                AccountsPaymentId = null
+            }
+        );
+        db.CreditReceivablesDbSet.Add(new CreditReceivable
+        {
+            Id = 2,
+            BookingId = "22",
+            BookingNumber = "TXSVISA-0022",
+            BookingModule = BookingModule.Visa,
+            HeadId = 20,
+            HeadType = HeadType.Customer,
+            SalesmanId = 1,
+            TotalAmount = 120m,
+            CachedOutstandingAmount = 120m,
+            Status = ReceivableStatus.Open
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+        var res = await svc.DealCancelBookingAsync("visa", 22, 99, "Cancelled under review", CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Equal("Deal Cancelled", res.ProcessingStatus);
+        Assert.True(res.OperationClosed);
+        Assert.Equal(35m, res.ApprovedSupplierCost);
+        Assert.Equal(85m, res.RecreditedAmount);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(22L);
+        Assert.Equal(35m, visa!.ExpectedSupplierCost);
+        Assert.Equal(0m, visa.Profit);
+
+        var head = await db.HeadsDbSet.FindAsync(20L);
+        Assert.Equal(95m, head!.Balance);
+
+        var rec = await db.CreditReceivablesDbSet.FindAsync(2L);
+        Assert.Equal(35m, rec!.CachedOutstandingAmount);
+        Assert.Equal(ReceivableStatus.PartiallyPaid, rec.Status);
+
+        var ledger = await db.HeadLedgersDbSet.FirstOrDefaultAsync(l => l.HeadId == 20 && l.ServiceType == "visa_application_deal_cancellation");
+        Assert.NotNull(ledger);
+        Assert.Equal(85m, ledger!.Credit);
+    }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_UnderReviewVfsAndHoliday_DeductsApprovedFees_AndClampsZero()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 30, FirstName = "Noor", LastName = "Cust", Email = "n@ex.com", MobileNo = "123", Address = "Manama", Balance = 0m, Type = "customer" });
+        db.VfsAppointmentsDbSet.Add(new VfsAppointment
+        {
+            Id = 9,
+            DocumentNumber = "TXSVFS-0009",
+            CreatedBy = 1,
+            ClientType = "customer",
+            HeadId = 30,
+            Prefix = "Ms",
+            Name = "Noor",
+            Supplier = "VFS",
+            Country = "Spain",
+            VisaType = "Tourist",
+            PaymentMode = "wallet",
+            PaymentStatus = "success",
+            ProcessingStatus = "under review",
+            PayableAmount = 80m,
+            ExpectedSupplierCost = 25m,
+            Profit = 55m
+        });
+        db.VfsAppointmentGovtFeesDbSet.AddRange(
+            new VfsAppointmentGovtFee { Id = 11, VfsAppointmentId = 9, Amount = 25m, Status = "paid", AccountsPaymentId = 6001 },
+            new VfsAppointmentGovtFee { Id = 12, VfsAppointmentId = 9, Amount = 10m, Status = "recorded", AccountsPaymentId = null }
+        );
+
+        db.HolidayPackagesDbSet.Add(new HolidayPackage
+        {
+            Id = 2,
+            DocumentNumber = "TXSHOL-0002",
+            CreatedBy = 1,
+            ClientType = "agent",
+            Agent = "Agency Beta",
+            AgentId = 88,
+            Prefix = "Mr",
+            PassengerName = "Omar",
+            Supplier = "Supplier X",
+            Country = "Georgia",
+            Days = 4,
+            PaymentMode = "wallet",
+            PaymentStatus = "success",
+            ProcessingStatus = "under_review",
+            PayableAmount = 100m,
+            ExpectedSupplierCost = 120m,
+            Profit = -20m
+        });
+        db.HolidayPackageGovtFeesDbSet.Add(
+            new HolidayPackageGovtFee { Id = 21, HolidayPackageId = 2, Amount = 120m, Description = "Non-refundable Hotel", Status = "verified", AccountsPaymentId = 7001 }
+        );
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+
+        var vfsRes = await svc.DealCancelBookingAsync("vfs", 9, 99, "VFS under review cancel", CancellationToken.None);
+        Assert.True(vfsRes.Success);
+        Assert.Equal(25m, vfsRes.ApprovedSupplierCost);
+        Assert.Equal(55m, vfsRes.RecreditedAmount);
+        var head = await db.HeadsDbSet.FindAsync(30L);
+        Assert.Equal(55m, head!.Balance);
+
+        var holRes = await svc.DealCancelBookingAsync("holiday", 2, 99, "Approved fee exceeds payable", CancellationToken.None);
+        Assert.True(holRes.Success);
+        Assert.Equal(120m, holRes.ApprovedSupplierCost);
+        Assert.Equal(0m, holRes.RecreditedAmount);
+        Assert.Empty(agentsClient.Credits);
+
+        var holiday = await db.HolidayPackagesDbSet.FindAsync(2L);
+        Assert.Equal("Deal Cancelled", holiday!.ProcessingStatus);
+        Assert.True(holiday.OperationClosed);
+        Assert.Equal(120m, holiday.ExpectedSupplierCost);
+        Assert.Equal(0m, holiday.Profit);
+    }
+
+    [Fact]
+    public async Task CompleteOperatorVisaWorkAsync_RequiresAccountsApprovedFee_AndAllowsDealCancelAfterward()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 40, FirstName = "Zainab", LastName = "Cust", Email = "z@ex.com", MobileNo = "123", Address = "Manama", Balance = 0m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 31,
+            DocumentNumber = "TXSVISA-0031",
+            UserId = 1,
+            ClientType = "customer",
+            HeadId = 40,
+            ProcessingStatus = "under review",
+            PaymentStatus = "success",
+            PayableAmount = 100m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 3101, FName = "Zainab", LName = "App" }
+            }
+        });
+        var fee = new SalesVisaGovtFee
+        {
+            Id = 310,
+            SalesVisaApplicantId = 3101,
+            Amount = 25m,
+            Description = "INITIAL PAYMENT",
+            Status = "recorded",
+            AccountsPaymentId = 9001
+        };
+        db.SalesVisaGovtFeesDbSet.Add(fee);
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+
+        // Unapproved (recorded) initial fee cannot complete operator work even with AccountsPaymentId set
+        var blocked = await svc.CompleteOperatorVisaWorkAsync(31, 99, CancellationToken.None);
+        Assert.False(blocked.Success);
+        Assert.Equal(400, blocked.StatusCode);
+
+        // Once Accounts Portal approves (status = verified), Operator Work Complete succeeds
+        fee.Status = "verified";
+        await db.SaveChangesAsync();
+
+        var completed = await svc.CompleteOperatorVisaWorkAsync(31, 99, CancellationToken.None);
+        Assert.True(completed.Success);
+        Assert.Equal("Operator Work Complete", completed.ProcessingStatus);
+        Assert.Equal(25m, completed.ApprovedInitialFee);
+
+        // Deal Cancel remains allowed while in Operator Work Complete and deducts the 25m approved fee
+        var cancelRes = await svc.DealCancelBookingAsync("visa", 31, 99, "Cancelled before receptionist decision", 0m, CancellationToken.None);
+        Assert.True(cancelRes.Success);
+        Assert.Equal(25m, cancelRes.ApprovedSupplierCost);
+        Assert.Equal(75m, cancelRes.RecreditedAmount);
+    }
+
+    private sealed class CapturingProfitService : ISalesmanProfitService
+    {
+        public List<(string BookingType, long BookingId, decimal RejectionFee)> FinalizedRejections { get; } = new();
+        public Task<SalesmanProfitRecord> CreateEstimatedProfitRecordAsync(long salesmanId, string bookingType, long bookingId, string? documentNumber, decimal payableAmount, decimal estimatedSupplierCost, bool isInhouse, DateTime bookingCreatedAt, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> FinalizeOrUpdateProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> FinalizeOrUpdateProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> UnfinalizeProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> UnfinalizeProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> RecordRejectionProfitAsync(long bookingId, decimal rejectionFee, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> FinalizeRejectionProfitAsync(string bookingType, long bookingId, decimal rejectionFee, CancellationToken ct = default)
+        {
+            FinalizedRejections.Add((bookingType, bookingId, rejectionFee));
+            return Task.FromResult<SalesmanProfitRecord?>(null);
+        }
+        public Task<SalesmanProfitAdjustment> AddAdjustmentAsync(SalesmanProfitAdjustmentRequest request, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> ReconcileProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> ReconcileProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<ProfitReconciliationResult> ReconcileProfitDetailsAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ProfitDetailResponse?> GetProfitDetailAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<ProfitDetailResponse?>(null);
+        public Task<decimal> GetTotalProfitAsync(long salesmanId, CancellationToken ct = default) => Task.FromResult(0m);
+        public Task<decimal> GetMonthlyProfitAsync(long salesmanId, int year, int month, CancellationToken ct = default) => Task.FromResult(0m);
+        public Task<SalesmanProfitSummary> GetProfitSummaryAsync(long salesmanId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanServiceProfitSummary> GetProfitSummaryByServiceAsync(long salesmanId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<SalesmanProfitRecord?> GetBookingProfitAsync(string bookingType, long bookingId, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<SalesmanProfitRecord?> GetBookingProfitAsync(string bookingType, string bookingIdOrRef, CancellationToken ct = default) => Task.FromResult<SalesmanProfitRecord?>(null);
+        public Task<IEnumerable<SalesmanProfitItemDto>> GetSalesmanProfitItemDtosAsync(long salesmanId, DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default) => Task.FromResult<IEnumerable<SalesmanProfitItemDto>>([]);
+        public Task<IEnumerable<SalesmanProfitRecord>> GetSalesmanProfitRecordsAsync(long salesmanId, DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default) => Task.FromResult<IEnumerable<SalesmanProfitRecord>>([]);
+        public Task EnsureSalesmanProfitRecordsAsync(long salesmanId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<BackfillReport> BackfillAllProfitRecordsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_VisaAdditionalDeduction_ReducesRecredit_AndRetainsSalesmanProfit()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+        var profitSpy = new CapturingProfitService();
+        var querySvc = new CustomerAccountQueryService(db, agentsClient);
+        var recSvc = new ReceivableService(db, null!);
+        var cmdSvc = new CustomerAccountCommandService(db, new PaymentAllocationEngine(), querySvc, recSvc, agentsClient);
+
+        var svc = new OperationsWriteService(
+            db,
+            new FakeQueueNotification(),
+            new FakeReconciliationService(),
+            new FakeLedgerNotification(),
+            new FakeWalletNotification(),
+            profitSpy,
+            agentsClient,
+            cmdSvc,
+            new FakeOutstandingNotification());
+
+        db.HeadsDbSet.Add(new Head { Id = 50, FirstName = "Mahes", LastName = "Kt", Email = "m@ex.com", MobileNo = "123", Address = "Manama", Balance = 10m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 41,
+            DocumentNumber = "TXSVISA-0041",
+            UserId = 7,
+            ClientType = "customer",
+            HeadId = 50,
+            ProcessingStatus = "under review",
+            PaymentStatus = "success",
+            PayableAmount = 50m,
+            Profit = 20m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 4101, FName = "App", LName = "One" },
+                new SalesVisaApplicant { Id = 4102, FName = "App", LName = "Two" }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.Add(new SalesVisaGovtFee
+        {
+            Id = 410,
+            SalesVisaApplicantId = 4101,
+            Amount = 5m,
+            Description = "INITIAL PAYMENT",
+            Status = "verified",
+            AccountsPaymentId = 9100
+        });
+        db.VfsAppointmentsDbSet.Add(new VfsAppointment
+        {
+            Id = 19,
+            DocumentNumber = "TXSVFS-0019",
+            CreatedBy = 7,
+            ClientType = "customer",
+            HeadId = 50,
+            Prefix = "Mr",
+            Name = "Vfs Cust",
+            Supplier = "VFS",
+            Country = "UK",
+            VisaType = "Tourist",
+            PaymentMode = "wallet",
+            PaymentStatus = "success",
+            ProcessingStatus = "pending",
+            PayableAmount = 50m
+        });
+        await db.SaveChangesAsync();
+
+        // Deduction exceeding remaining refundable amount (50 - 5 = 45) is rejected
+        var tooHigh = await svc.DealCancelBookingAsync("visa", 41, 99, "Excessive fee", 46m, CancellationToken.None);
+        Assert.False(tooHigh.Success);
+        Assert.Equal(400, tooHigh.StatusCode);
+
+        // Non-Visa deduction is rejected
+        var vfsBlocked = await svc.DealCancelBookingAsync("vfs", 19, 99, "Try deduction on VFS", 2m, CancellationToken.None);
+        Assert.False(vfsBlocked.Success);
+        Assert.Equal(400, vfsBlocked.StatusCode);
+
+        // Valid 3.000 BHD deduction on Visa keeps 3.000 BHD profit and recredits 42.000 BHD
+        var ok = await svc.DealCancelBookingAsync("visa", 41, 99, "Retain admin/sales margin", 3m, CancellationToken.None);
+        Assert.True(ok.Success);
+        Assert.Equal(5m, ok.ApprovedSupplierCost);
+        Assert.Equal(3m, ok.AdditionalDeduction);
+        Assert.Equal(42m, ok.RecreditedAmount);
+
+        var visa = await db.SalesVisaApplicationsDbSet.Include(x => x.Applicants).FirstAsync(x => x.Id == 41L);
+        Assert.Equal("Deal Cancelled", visa.ProcessingStatus);
+        Assert.Equal(5m, visa.ExpectedSupplierCost);
+        Assert.Equal(3m, visa.RejectionFee);
+        Assert.Equal(3m, visa.Profit);
+        Assert.All(visa.Applicants, a => Assert.Equal(1.5m, a.Profit));
+
+        var head = await db.HeadsDbSet.FindAsync(50L);
+        Assert.Equal(52m, head!.Balance); // 10 + 42 recredit
+
+        var ledger = await db.HeadLedgersDbSet.FirstOrDefaultAsync(l => l.HeadId == 50 && l.ServiceType == "visa_application_deal_cancellation");
+        Assert.NotNull(ledger);
+        Assert.Equal(42m, ledger!.Credit);
+        Assert.Contains("additional deduction: 3.000 BHD", ledger.Description);
+
+        Assert.Single(profitSpy.FinalizedRejections);
+        Assert.Equal(("Visa", 41L, 3m), profitSpy.FinalizedRejections[0]);
+    }
+}

@@ -260,7 +260,7 @@ public static class NotificationHelper
             }
 
             var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
-            var statusText = status.ToUpper();
+            var statusText = status.Replace("_", " ").ToUpper();
             var eventSubject = isCreation ? $"[Texas Travels] New {serviceLabel} Record (#{docNo})" : $"[Texas Travels] {serviceLabel} Status Update: {statusText} (#{docNo})";
 
             var capturedHeadName = headName;
@@ -287,12 +287,13 @@ public static class NotificationHelper
 
                     var actionClass = capturedStatus.ToLower() == "success" || capturedStatus.ToLower() == "approved" || capturedStatus.ToLower() == "completed" 
                         ? "approved" 
-                        : (capturedStatus.ToLower() == "rejected" || capturedStatus.ToLower() == "cancelled" ? "rejected" : "other");
+                        : (capturedStatus.ToLower() == "rejected" || capturedStatus.ToLower() == "cancelled" || capturedStatus.ToLower() == "deal_cancelled" || capturedStatus.ToLower() == "deal cancelled" ? "rejected" : "other");
 
-                    var headingText = capturedIsCreation ? $"{capturedServiceLabel} Submitted" : $"{capturedServiceLabel} Status: {capturedStatus.ToUpper()}";
+                    var statusDisplay = capturedStatus.Replace("_", " ").ToUpper();
+                    var headingText = capturedIsCreation ? $"{capturedServiceLabel} Submitted" : $"{capturedServiceLabel} Status: {statusDisplay}";
                     var introMessage = capturedIsCreation 
                         ? $"Your {capturedServiceLabel.ToLower()} request (#{capturedDocNo}) has been successfully submitted and is currently being processed." 
-                        : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {capturedStatus.ToUpper()}.";
+                        : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}.";
 
                     var bodyBuilder = new BodyBuilder
                     {
@@ -394,17 +395,22 @@ public static class NotificationHelper
         }
 
         var docDisplay = docNo.StartsWith("#") ? docNo : $"#{docNo}";
-        var statusLower = status.ToLowerInvariant();
-        var action = statusLower == "success" || statusLower == "approved" || statusLower == "completed" 
-            ? "approved" 
-            : (statusLower == "document_update_requested" ? "document update requested" : "rejected");
+        var statusLower = status.ToLowerInvariant().Replace("_", " ");
+        var isDealCancelled = statusLower == "deal cancelled";
+        var action = statusLower == "success" || statusLower == "approved" || statusLower == "completed"
+            ? "approved"
+            : (statusLower == "document update requested"
+                ? "document update requested"
+                : (isDealCancelled ? "deal cancelled" : "rejected"));
         var serviceLabel = serviceType.Replace("_", " ");
-        var title = statusLower == "document_update_requested"
+        var title = statusLower == "document update requested"
             ? $"{serviceLabel} Document Update Requested"
-            : $"{serviceLabel} {action}";
-        var message = statusLower == "document_update_requested"
+            : (isDealCancelled ? $"{serviceLabel} Deal Cancelled" : $"{serviceLabel} {action}");
+        var message = statusLower == "document update requested"
             ? $"Operations team requested a document update for {docDisplay}. Note: {details}"
-            : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD).";
+            : (isDealCancelled
+                ? $"Deal cancelled for {serviceLabel.ToLower()} {docDisplay}. Net recredit: {amount:N3} BHD."
+                : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD).");
 
         var payload = new
         {
@@ -512,9 +518,9 @@ public static class NotificationHelper
 
         var actionClass = status.ToLower() == "success" || status.ToLower() == "approved" || status.ToLower() == "completed" 
             ? "approved" 
-            : (status.ToLower() == "rejected" || status.ToLower() == "cancelled" ? "rejected" : "other");
+            : (status.ToLower() == "rejected" || status.ToLower() == "cancelled" || status.ToLower() == "deal_cancelled" || status.ToLower() == "deal cancelled" ? "rejected" : "other");
             
-        var statusText = status.ToUpper();
+        var statusText = status.Replace("_", " ").ToUpper();
 
         var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
 

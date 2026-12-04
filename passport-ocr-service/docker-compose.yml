@@ -1,0 +1,20 @@
+services:
+  passport-ocr:
+    build:
+      context: ./passport-ocr-service
+      dockerfile: Dockerfile
+    container_name: texas-passport-ocr
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      - PORT=8090
+      # Optional: set matching value in TexasPortal.Api PassportOcr__ApiKey
+      # - OCR_API_KEY=change-me
+    mem_limit: 1536m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8090/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

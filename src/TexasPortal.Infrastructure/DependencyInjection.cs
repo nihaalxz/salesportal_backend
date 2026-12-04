@@ -130,6 +130,16 @@ public static class DependencyInjection
         services.AddScoped<TexasPortal.Application.Features.Documents.Factory.IDocumentBuilderFactory, TexasPortal.Application.Features.Documents.Factory.DocumentBuilderFactory>();
         services.AddScoped<TexasPortal.Application.Features.Documents.Services.IDocumentPdfService, TexasPortal.Infrastructure.Pdf.DocumentPdfService>();
 
+        // Private per-user Email Integration (Google OAuth + IMAP/SMTP)
+        services.AddSingleton<TexasPortal.Application.Sales.Email.IEmailCredentialProtector, TexasPortal.Infrastructure.Services.Email.AesEmailCredentialProtector>();
+        services.AddScoped<TexasPortal.Infrastructure.Services.Email.GmailApiEmailClient>();
+        services.AddScoped<TexasPortal.Infrastructure.Services.Email.ImapSmtpEmailClient>();
+        services.AddScoped<TexasPortal.Application.Sales.Email.IEmailService, TexasPortal.Infrastructure.Services.Email.EmailService>();
+        services.AddScoped<TexasPortal.Application.Sales.Email.IAiEmailDraftService, TexasPortal.Infrastructure.Services.Email.OllamaEmailDraftService>();
+
+        // Free self-hosted Passport OCR integration (OpenCV + RapidOCR/Tesseract + ICAO 9303 MRZ)
+        services.AddScoped<TexasPortal.Application.Sales.Ocr.IPassportOcrService, TexasPortal.Infrastructure.Services.Ocr.HttpPassportOcrService>();
+
         return services;
     }
 }

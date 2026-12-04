@@ -120,6 +120,9 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     public DbSet<QuotationItem> QuotationItemsDbSet { get; set; } = null!;
     public DbSet<QuotationItem> QuotationItems => QuotationItemsDbSet;
 
+    public DbSet<UserEmailAccount> UserEmailAccountsDbSet { get; set; } = null!;
+    public DbSet<UserEmailAccount> UserEmailAccounts => UserEmailAccountsDbSet;
+
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         return base.SaveChangesAsync(cancellationToken);
@@ -212,6 +215,25 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
             .IsUnique()
             .HasFilter("[CorrelationId] IS NOT NULL")
             .HasDatabaseName("IX_ReceivableTransaction_CorrelationId");
+
+        modelBuilder.Entity<UserEmailAccount>(entity =>
+        {
+            entity.ToTable("user_email_accounts");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Provider).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.Preset).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.EmailAddress).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.DisplayName).HasMaxLength(255);
+            entity.Property(e => e.ImapHost).HasMaxLength(255);
+            entity.Property(e => e.SmtpHost).HasMaxLength(255);
+            entity.HasIndex(e => new { e.UserId, e.EmailAddress })
+                  .IsUnique()
+                  .HasDatabaseName("IX_UserEmailAccounts_UserId_EmailAddress");
+            entity.HasOne(e => e.User)
+                  .WithMany()
+                  .HasForeignKey(e => e.UserId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
 
         base.OnModelCreating(modelBuilder);
     }

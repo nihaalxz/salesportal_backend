@@ -1,0 +1,95 @@
+from datetime import date
+import io
+
+from PIL import Image, ImageDraw, ImageFont
+
+from app.mrz_parser import compute_check_digit, find_best_td3_from_lines, parse_td3_pair
+from app.ocr_pipeline import extract_passport_data
+
+
+def _build_valid_td3(
+    country: str = "IND",
+    surname: str = "SHARMA",
+    given: str = "RAHUL<KUMAR",
+    doc_no: str = "Z4829103<",
+    nat: str = "IND",
+    dob: str = "920514",
+    sex: str = "M",
+    exp: str = "310820",
+) -> tuple[str, str]:
+    l1 = f"P<{country}{surname}<<{given}".ljust(44, "<")[:44]
+    doc_cd = compute_check_digit(doc_no)
+    dob_cd = compute_check_digit(dob)
+    exp_cd = compute_check_digit(exp)
+    personal = "<" * 14
+    p_cd = compute_check_digit(personal)
+    comp = compute_check_digit(f"{doc_no}{doc_cd}{dob}{dob_cd}{exp}{exp_cd}{personal}{p_cd}")
+    l2 = f"{doc_no}{doc_cd}{nat}{dob}{dob_cd}{sex}{exp}{exp_cd}{personal}{p_cd}{comp}"
+    return l1, l2
+
+
+def test_parse_valid_td3_mrz():
+    l1, l2 = _build_valid_td3()
+    res = parse_td3_pair(l1, l2, today=date(2026, 12, 4))
+    assert res is not None
+    assert res.mrz_verified is True
+    assert res.composite_check_valid is True
+    assert res.first_name == "Rahul Kumar"
+    assert res.last_name == "Sharma"
+    assert res.passport_number == "Z4829103"
+    assert res.date_of_birth == "1992-05-14"
+    assert res.expiry_date == "2031-08-20"
+    assert res.nationality == "Indian"
+    assert res.prefix == "Mr."
+    assert res.confidence == "high"
+    assert res.is_expired is False
+    assert res.expires_within_six_months is False
+
+
+def test_auto_repairs_ocr_digit_confusion_via_check_digit():
+    l1, l2 = _build_valid_td3(doc_no="A1289053<", dob="881025", sex="F", exp="270315")
+    # Inject common OCR errors: 0->O, 8->B, 1->I, 5->S
+    noisy_l2 = l2.replace("0", "O").replace("8", "B", 1)
+    res = parse_td3_pair(l1, noisy_l2, today=date(2026, 12, 4))
+    assert res is not None
+    assert res.mrz_verified is True
+    assert res.passport_number == "A1289053"
+    assert res.date_of_birth == "1988-10-25"
+    assert res.expiry_date == "2027-03-15"
+    assert res.prefix == "Ms."
+    assert res.expires_within_six_months is True
+
+
+def test_find_td3_with_noisy_header_lines():
+    l1, l2 = _build_valid_td3(country="BHR", surname="AL<MANSOOR", given="ALI", nat="BHR")
+    lines = ["KINGDOM OF BAHRAIN", "PASSPORT", l1, l2]
+    res = find_best_td3_from_lines(lines)
+    assert res is not None
+    assert res.mrz_verified is True
+    assert res.nationality == "Bahraini"
+    assert res.last_name == "Al Mansoor"
+
+
+def test_end_to_end_rotated_synthetic_passport_image():
+    l1, l2 = _build_valid_td3(country="IND", surname="PATEL", given="PRIYA", doc_no="K8492017<", nat="IND", dob="950712", sex="F", exp="301101")
+    img = Image.new("RGB", (950, 620), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("consola.ttf", 28)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((40, 80), "REPUBLIC OF INDIA", fill="black", font=font)
+    draw.text((40, 470), l1, fill="black", font=font)
+    draw.text((40, 520), l2, fill="black", font=font)
+
+    # Rotate 90 degrees to prove multi-orientation recovery works cleanly
+    rotated = img.rotate(90, expand=True)
+    buf = io.BytesIO()
+    rotated.save(buf, format="PNG")
+
+    res = extract_passport_data(buf.getvalue(), "passport.png")
+    assert res.passport_number == "K8492017"
+    assert res.last_name == "Patel"
+    assert res.first_name == "Priya"
+    assert res.nationality == "Indian"
+    assert res.mrz_verified is True

@@ -339,7 +339,9 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 return 0m;
             }
-            if (string.Equals(processingStatus, "rejected", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(processingStatus, "rejected", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(processingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(processingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase))
             {
                 return rejectionFee;
             }
@@ -698,6 +700,8 @@ public sealed class OperationsReadService : IOperationsReadService
                 if (b.PayableAmount > 0m && b.ExpectedSupplierCost > 0m && b.ExpectedProfit == 0m &&
                     !string.Equals(b.ProcessingStatus, "cancelled", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(b.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(b.ProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(b.ProcessingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(b.ProcessingStatus, "voided", StringComparison.OrdinalIgnoreCase))
                 {
                     _logger.LogWarning("Booking financial anomaly: Service {Service} #{BookingId} ({DocNo}) has Payable={Payable}, Cost={Cost}, but Profit=0",
@@ -1093,6 +1097,8 @@ public sealed class OperationsReadService : IOperationsReadService
         static decimal CalcProfit(decimal payable, decimal cost, decimal storedProfit, string? procStatus, string? payStatus, decimal rejFee = 0m)
         {
             if (string.Equals(procStatus, "cancelled", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(procStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(procStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(payStatus, "cancelled", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(procStatus, "voided", StringComparison.OrdinalIgnoreCase))
             {
@@ -1118,7 +1124,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Include(x => x.Passengers)
                 .Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1179,7 +1185,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Include(x => x.Guests)
                 .Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1253,7 +1259,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Include(x => x.Applicants)
                 .Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1323,7 +1329,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Where(x => x.DeletedAt == null &&
                             !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1386,7 +1392,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Where(x => x.DeletedAt == null &&
                             !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1448,7 +1454,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Where(x => x.DeletedAt == null &&
                             !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1508,7 +1514,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 .Where(x => x.DeletedAt == null &&
                             !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
-                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1564,6 +1570,7 @@ public sealed class OperationsReadService : IOperationsReadService
     {
         var s = status.Trim().ToLower().Replace("_", " ");
         if (s is "underreview" or "processing") return "under review";
+        if (s is "operatorworkcomplete") return "operator work complete";
         return s;
     }
 
@@ -1600,6 +1607,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
+            }
+            else if (targetStatus == "operator work complete")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
             }
             else
             {
@@ -1911,7 +1923,11 @@ public sealed class OperationsReadService : IOperationsReadService
             }
 
             var effectiveSupplierCost = reconciliation.EffectiveSupplierCost;
-            var effectiveProfit = string.Equals(effectiveStatus, "rejected", StringComparison.OrdinalIgnoreCase)
+            var isRejectedOrDealCancelled =
+                string.Equals(effectiveStatus, "rejected", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(effectiveStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(effectiveStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase);
+            var effectiveProfit = isRejectedOrDealCancelled
                 ? result.RejectionFee
                 : (result.PayableAmount - effectiveSupplierCost);
 
@@ -1996,6 +2012,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
+            }
+            else if (targetStatus == "operator work complete")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
             }
             else
             {
@@ -2206,6 +2227,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "under review" || x.ProcessingStatus.ToLower() == "processing" || x.ProcessingStatus.ToLower() == "underreview");
+            }
+            else if (targetStatus == "operator work complete")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
             }
             else
             {

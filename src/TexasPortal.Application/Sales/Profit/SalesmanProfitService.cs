@@ -947,7 +947,9 @@ public class SalesmanProfitService : ISalesmanProfitService
         {
             if (!existingSet.Contains($"Visa:{v.Id}"))
             {
-                bool isRej = string.Equals(v.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase);
+                bool isRej = string.Equals(v.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(v.ProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(v.ProcessingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase);
                 decimal visaExpectedCost = v.Applicants != null && v.Applicants.Count > 0
                     ? v.Applicants.Sum(a => a.ExpectedSupplierCost)
                     : v.ExpectedSupplierCost;
@@ -1139,7 +1141,9 @@ public class SalesmanProfitService : ISalesmanProfitService
                     continue;
                 }
 
-                var isRej = string.Equals(v.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase);
+                var isRej = string.Equals(v.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(v.ProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(v.ProcessingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase);
                 var rec = await FinalizeOrUpdateProfitAsync("Visa", v.Id, ct);
 
                 if (rec == null)
@@ -1360,7 +1364,10 @@ public class SalesmanProfitService : ISalesmanProfitService
                     bool isVisaInhouse = (visa.Applicants != null && visa.Applicants.Count > 0
                         ? visa.Applicants.All(a => a.IsInhouse)
                         : visa.IsInhouse) && visaExpectedCost == 0m;
-                    return (visa.UserId, visa.Id, visa.DocumentNumber, visa.PayableAmount, visaExpectedCost, visa.CreatedAt ?? DateTime.UtcNow, isVisaInhouse, string.Equals(visa.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase), visa.RejectionFee, visa.ProcessingStatus, visa.IsDealClosed);
+                    bool isVisaCancelledOrRejected = string.Equals(visa.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase)
+                                                     || string.Equals(visa.ProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase)
+                                                     || string.Equals(visa.ProcessingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase);
+                    return (visa.UserId, visa.Id, visa.DocumentNumber, visa.PayableAmount, visaExpectedCost, visa.CreatedAt ?? DateTime.UtcNow, isVisaInhouse, isVisaCancelledOrRejected, visa.RejectionFee, visa.ProcessingStatus, visa.IsDealClosed);
                 }
                 break;
 

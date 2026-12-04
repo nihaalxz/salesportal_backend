@@ -126,8 +126,8 @@ public class ListReportDocumentBuilder : IDocumentBuilder
                     head,
                     applicant,
                     x.VisaPackName ?? "Standard",
-                    x.PaymentStatus?.ToUpper() ?? "PENDING",
-                    x.ProcessingStatus?.ToUpper() ?? "NEW",
+                    x.PaymentStatus?.Replace("_", " ").ToUpper() ?? "PENDING",
+                    x.ProcessingStatus?.Replace("_", " ").ToUpper() ?? "NEW",
                     x.PayableAmount.ToString("0.000")
                 });
             }

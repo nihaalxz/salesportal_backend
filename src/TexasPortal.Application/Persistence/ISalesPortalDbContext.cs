@@ -55,6 +55,7 @@ public interface ISalesPortalDbContext : IDisposable
     DbSet<SalesmanProfitAdjustment> SalesmanProfitAdjustments { get; }
     DbSet<Quotation> Quotations { get; }
     DbSet<QuotationItem> QuotationItems { get; }
+    DbSet<UserEmailAccount> UserEmailAccounts { get; }
 
     EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class;
 
