@@ -1004,12 +1004,16 @@ END CATCH;
                 string.Equals(currentProcessingStatus, "pending", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "under review", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "under_review", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "document update requested", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "document_update_requested", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "documents resubmitted", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase);
 
             if (!isCancellableStatus)
             {
-                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, or operator work complete (current: {currentProcessingStatus}).");
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, or operator work complete (current: {currentProcessingStatus}).");
             }
 
             static bool IsApprovedFee(string? status, long? accountsPaymentId) =>

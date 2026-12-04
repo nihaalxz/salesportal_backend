@@ -624,4 +624,37 @@ public class DealCancellationTests
         Assert.Single(profitSpy.FinalizedRejections);
         Assert.Equal(("Visa", 41L, 3m), profitSpy.FinalizedRejections[0]);
     }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_DocumentUpdateRequestedVisa_Succeeds()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 60, FirstName = "Doc", LastName = "Cust", Email = "d@ex.com", MobileNo = "123", Address = "Manama", Balance = 0m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 1550,
+            DocumentNumber = "TXSVISA-1550",
+            UserId = 1,
+            ClientType = "customer",
+            HeadId = 60,
+            ProcessingStatus = "document_update_requested",
+            PaymentStatus = "success",
+            PayableAmount = 80m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 15501, FName = "Doc", LName = "App" }
+            }
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+        var res = await svc.DealCancelBookingAsync("visa", 1550, 99, "Cancelled during document update request", 0m, CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Equal(80m, res.RecreditedAmount);
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1550L);
+        Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
+    }
 }
