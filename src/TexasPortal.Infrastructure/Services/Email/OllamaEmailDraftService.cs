@@ -55,7 +55,7 @@ public sealed class OllamaEmailDraftService : IAiEmailDraftService
                 ConfiguredModel: activeModel,
                 AvailableModels: models,
                 Error: models.Count == 0
-                    ? $"Ollama is running at {BaseUrl}, but no models are installed. Run: ollama pull {ConfiguredModel}"
+                    ? "Texas AI is running, but no AI model is installed yet."
                     : null
             );
         }
@@ -64,9 +64,9 @@ public sealed class OllamaEmailDraftService : IAiEmailDraftService
             return new AiEmailStatusResponse(
                 IsAvailable: false,
                 Endpoint: BaseUrl,
-                ConfiguredModel: ConfiguredModel,
+                ConfiguredModel: "Texas AI",
                 AvailableModels: Array.Empty<string>(),
-                Error: $"Cannot reach Ollama at {BaseUrl}: {ex.Message}"
+                Error: $"Cannot reach Texas AI: {ex.Message}"
             );
         }
     }
@@ -94,11 +94,11 @@ public sealed class OllamaEmailDraftService : IAiEmailDraftService
         catch (Exception ex)
         {
             throw new InvalidOperationException(
-                $"Ollama is not reachable at {BaseUrl}. Make sure Ollama is installed and running (`ollama serve`). Details: {ex.Message}");
+                $"Texas AI is currently unavailable. Please ensure the AI service is running. Details: {ex.Message}");
         }
 
         if (models.Count == 0)
-            throw new InvalidOperationException($"No Ollama models installed at {BaseUrl}. Run `ollama pull {ConfiguredModel}` first.");
+            throw new InvalidOperationException("No Texas AI models are installed on the AI server.");
 
         var modelToUse = ResolveModel(request.Model, models);
         var sender = string.IsNullOrWhiteSpace(request.SenderName) ? (defaultSenderName ?? "Texas Travels Sales Team") : request.SenderName.Trim();
@@ -139,12 +139,12 @@ public sealed class OllamaEmailDraftService : IAiEmailDraftService
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new InvalidOperationException(
-                $"Ollama timed out after {TimeoutSeconds}s (usually happens on the very first cold model load). Please try again.");
+                $"Texas AI timed out after {TimeoutSeconds}s while warming up. Please try again.");
         }
         using (resp)
         {
             if (!resp.IsSuccessStatusCode)
-                throw new InvalidOperationException($"Ollama error ({(int)resp.StatusCode}): {raw}");
+                throw new InvalidOperationException($"Texas AI error ({(int)resp.StatusCode}): {raw}");
         }
 
         using var doc = JsonDocument.Parse(raw);
