@@ -1137,7 +1137,7 @@ public sealed class InternalOperationsController : ControllerBase
             .ToListAsync(ct);
 
         var totalGovtCost = currentFees.Sum(f => f.Amount);
-        if (totalGovtCost > 0)
+        if (currentFees.Count > 0)
         {
             booking.ExpectedSupplierCost = totalGovtCost;
             booking.Profit = booking.PayableAmount - booking.ExpectedSupplierCost;
@@ -1302,6 +1302,19 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(new { success = true, id = booking.Id, visaDocument = booking.VisaDocument });
     }
 
+    [HttpPost("sales-visa/applications/{id:long}/reject-pending")]
+    public async Task<IActionResult> MarkVisaRejectPending(long id, [FromBody] MarkVisaRejectPendingInternalRequest? request, CancellationToken ct)
+    {
+        var note = !string.IsNullOrWhiteSpace(request?.DescNote) ? request.DescNote : request?.Desc_Note;
+        var result = await _writeService.MarkVisaRejectPendingAsync(id, note, request?.ProcessedBy ?? 0, ct);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode > 0 ? result.StatusCode : 400, new { message = result.Message });
+        }
+
+        return Ok(result);
+    }
+
     [HttpPost("sales-visa/applications/{id:long}/reject")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> RejectVisa(long id, [FromForm] RejectVisaRequest request, CancellationToken ct)
@@ -1315,9 +1328,9 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normStatus = (existing.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "rejected")
+        if (normStatus != "operator work complete" && normStatus != "reject pending" && normStatus != "rejected")
         {
-            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete (current: {existing.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete or while Reject Pending (current: {existing.ProcessingStatus})." });
         }
 
         ApplicationFile? rejectionDoc = null;
@@ -2063,22 +2076,22 @@ public sealed class InternalOperationsController : ControllerBase
             for (int i = 0; i < boundFees.Count; i++)
             {
                 var fee = boundFees[i];
-                if (fee.Amount > 0 || !string.IsNullOrWhiteSpace(fee.TransactionNo) || fee.PaymentProof != null || !string.IsNullOrWhiteSpace(fee.ExistingPaymentProof))
+                if ((!fee.SupplierId.HasValue || fee.SupplierId <= 0) && HttpContext?.Request?.HasFormContentType == true)
                 {
-                    if ((!fee.SupplierId.HasValue || fee.SupplierId <= 0) && HttpContext?.Request?.HasFormContentType == true)
+                    var form = HttpContext.Request.Form;
+                    if (long.TryParse(GetFormValue(form, $"GovtFees[{i}].SupplierId", $"govt_fees[{i}][supplier_id]", $"govt_fees[{i}][supplierId]", $"GovtFees[{i}][supplier_id]"), out var suppId) && suppId > 0)
                     {
-                        var form = HttpContext.Request.Form;
-                        if (long.TryParse(GetFormValue(form, $"GovtFees[{i}].SupplierId", $"govt_fees[{i}][supplier_id]", $"govt_fees[{i}][supplierId]", $"GovtFees[{i}][supplier_id]"), out var suppId) && suppId > 0)
-                        {
-                            fee.SupplierId = suppId;
-                        }
+                        fee.SupplierId = suppId;
                     }
-                    if (string.IsNullOrWhiteSpace(fee.SupplierName) && HttpContext?.Request?.HasFormContentType == true)
-                    {
-                        var form = HttpContext.Request.Form;
-                        var suppName = GetFormValue(form, $"GovtFees[{i}].SupplierName", $"govt_fees[{i}][supplier_name]", $"govt_fees[{i}][supplierName]", $"GovtFees[{i}][supplier_name]");
-                        if (!string.IsNullOrWhiteSpace(suppName)) fee.SupplierName = suppName;
-                    }
+                }
+                if (string.IsNullOrWhiteSpace(fee.SupplierName) && HttpContext?.Request?.HasFormContentType == true)
+                {
+                    var form = HttpContext.Request.Form;
+                    var suppName = GetFormValue(form, $"GovtFees[{i}].SupplierName", $"govt_fees[{i}][supplier_name]", $"govt_fees[{i}][supplierName]", $"GovtFees[{i}][supplier_name]");
+                    if (!string.IsNullOrWhiteSpace(suppName)) fee.SupplierName = suppName;
+                }
+                if (fee.Amount >= 0 && (fee.Amount > 0 || (fee.SupplierId.HasValue && fee.SupplierId > 0) || !string.IsNullOrWhiteSpace(fee.GovtFeeDescription) || !string.IsNullOrWhiteSpace(fee.TransactionNo) || fee.PaymentProof != null || !string.IsNullOrWhiteSpace(fee.ExistingPaymentProof)))
+                {
                     list.Add(fee);
                 }
             }
@@ -2121,7 +2134,7 @@ public sealed class InternalOperationsController : ControllerBase
 
                 IFormFile? file = GetFormFile(form, $"GovtFees[{idx}].PaymentProof", $"govt_fees[{idx}][payment_proof]", $"govtFees[{idx}][paymentProof]");
 
-                if (amount > 0 || !string.IsNullOrWhiteSpace(txnNo) || file != null || !string.IsNullOrWhiteSpace(existingProof))
+                if (amount >= 0 && (amount > 0 || suppId > 0 || !string.IsNullOrWhiteSpace(desc) || !string.IsNullOrWhiteSpace(txnNo) || file != null || !string.IsNullOrWhiteSpace(existingProof)))
                 {
                     list.Add(new GovtFeeInput
                     {
@@ -2344,6 +2357,8 @@ public sealed class InternalOperationsController : ControllerBase
                 }
                 visaApp.UpdatedAt = DateTime.UtcNow;
                 await _db.SaveChangesAsync(ct);
+
+                await _writeService.TryAutoCompleteOperatorVisaWorkAsync(request.EntityId.ToString(), ct);
             }
         }
         else if (serviceType.Contains("vfs"))

@@ -397,11 +397,14 @@ public static class NotificationHelper
         var docDisplay = docNo.StartsWith("#") ? docNo : $"#{docNo}";
         var statusLower = status.ToLowerInvariant().Replace("_", " ");
         var isDealCancelled = statusLower == "deal cancelled";
+        var isRejectPending = statusLower == "reject pending";
         var action = statusLower == "success" || statusLower == "approved" || statusLower == "completed"
             ? "approved"
             : (statusLower == "document update requested"
                 ? "document update requested"
-                : (isDealCancelled ? "deal cancelled" : "rejected"));
+                : (isDealCancelled
+                    ? "deal cancelled"
+                    : (isRejectPending ? "reject pending" : "rejected")));
         var serviceLabel = serviceType.Replace("_", " ");
         var title = statusLower == "document update requested"
             ? $"{serviceLabel} Document Update Requested"

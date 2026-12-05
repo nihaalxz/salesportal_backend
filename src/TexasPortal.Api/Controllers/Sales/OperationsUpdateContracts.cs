@@ -148,3 +148,4 @@ public record UpdateBookingProcessingStatusInternalRequest(string? Status, bool?
 public record UpdateBookingOperationClosedRequest(bool? OperationClosed = null, bool? IsOperationClosed = null);
 public record DealCancelBookingInternalRequest(long ProcessedByUserId = 0, string? Reason = null, decimal AdditionalDeduction = 0m);
 public record OperatorCompleteVisaWorkInternalRequest(long ProcessedBy = 0);
+public record MarkVisaRejectPendingInternalRequest(string? DescNote = null, string? Desc_Note = null, long ProcessedBy = 0);

@@ -77,8 +77,9 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<ISalesPortalDbContext>();
         var agentsApiClient = scope.ServiceProvider.GetRequiredService<IAgentsApiClient>();
         var reconciliationService = scope.ServiceProvider.GetService<ISupplierCostReconciliationService>();
+        var writeService = scope.ServiceProvider.GetService<TexasPortal.Application.Sales.IOperationsWriteService>();
 
-        await SyncVisaGovtFeesAsync(db, agentsApiClient, reconciliationService, ct);
+        await SyncVisaGovtFeesAsync(db, agentsApiClient, reconciliationService, writeService, ct);
         await SyncVfsGovtFeesAsync(db, agentsApiClient, reconciliationService, ct);
         await SyncHolidayGovtFeesAsync(db, agentsApiClient, reconciliationService, ct);
     }
@@ -87,12 +88,13 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
         ISalesPortalDbContext db,
         IAgentsApiClient agentsApiClient,
         ISupplierCostReconciliationService? reconciliationService,
+        TexasPortal.Application.Sales.IOperationsWriteService? writeService,
         CancellationToken ct)
     {
         var unlinkedVisaFees = await db.SalesVisaGovtFees
             .Include(f => f.SalesVisaApplicant)
                 .ThenInclude(a => a.SalesVisaApplication)
-            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount > 0)
+            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount >= 0)
             .OrderBy(f => f.CreatedAt)
             .ToListAsync(ct);
 
@@ -180,6 +182,11 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
                     await reconciliationService.ReconcileVisaFeesAsync(bookingId, localReconciledItems, ct);
                 }
 
+                if (writeService != null)
+                {
+                    await writeService.TryAutoCompleteOperatorVisaWorkAsync(bookingId.ToString(), ct);
+                }
+
                 _logger.LogInformation("GovtFeeSync: Reconciled Visa booking #{BookingId} ({Count} unlinked fees processed).", bookingId, group.Count());
             }
             catch (Exception ex)
@@ -197,7 +204,7 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
     {
         var unlinkedVfsFees = await db.VfsAppointmentGovtFees
             .Include(f => f.VfsAppointment)
-            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount > 0)
+            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount >= 0)
             .OrderBy(f => f.CreatedAt)
             .ToListAsync(ct);
 
@@ -285,7 +292,7 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
     {
         var unlinkedFees = await db.HolidayPackageGovtFees
             .Include(f => f.HolidayPackage)
-            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount > 0)
+            .Where(f => f.AccountsPaymentId == null && f.Status == "recorded" && f.Amount >= 0)
             .OrderBy(f => f.CreatedAt)
             .ToListAsync(ct);
 

@@ -30,6 +30,7 @@ public class DealCancellationTests
     {
         var options = new DbContextOptionsBuilder<SalesPortalDbContext>()
             .UseInMemoryDatabase($"DealCancelTests_{Guid.NewGuid():N}")
+            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
             .Options;
         return new SalesPortalDbContext(options);
     }
@@ -656,5 +657,116 @@ public class DealCancellationTests
         Assert.Equal(80m, res.RecreditedAmount);
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1550L);
         Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
+    }
+
+    [Fact]
+    public async Task MarkVisaRejectPendingAsync_FromOperatorWorkComplete_SetsRejectPending_AndAllowsFinalRejection()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.HeadsDbSet.Add(new Head { Id = 70, FirstName = "Rej", LastName = "Cust", Email = "r@ex.com", MobileNo = "123", Address = "Manama", Balance = 5m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 1600,
+            DocumentNumber = "TXSVISA-1600",
+            UserId = 2,
+            ClientType = "customer",
+            HeadId = 70,
+            ProcessingStatus = "Operator Work Complete",
+            PaymentStatus = "success",
+            PayableAmount = 60m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 16001, FName = "Rej", LName = "App" }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.Add(new SalesVisaGovtFee
+        {
+            Id = 1601,
+            SalesVisaApplicantId = 16001,
+            Amount = 10m,
+            Description = "INITIAL PAYMENT",
+            Status = "verified",
+            AccountsPaymentId = 550
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+
+        var pendingRes = await svc.MarkVisaRejectPendingAsync(1600, "Embassy refused visa", 88, CancellationToken.None);
+        Assert.True(pendingRes.Success);
+        Assert.Equal("Reject Pending", pendingRes.ProcessingStatus);
+
+        var visaAfterPending = await db.SalesVisaApplicationsDbSet.FindAsync(1600L);
+        Assert.Equal("Reject Pending", visaAfterPending!.ProcessingStatus);
+        Assert.Equal("Embassy refused visa", visaAfterPending.RejectionNote);
+        Assert.Equal(5m, (await db.HeadsDbSet.FindAsync(70L))!.Balance); // Balance untouched before Accounts settlement
+
+        var finalRes = await svc.RejectVisaAsync(1600, null, "", "Refund after rejection", 5m, 55m, 99, CancellationToken.None);
+        Assert.True(finalRes.Success);
+        Assert.Equal("rejected", finalRes.Status);
+        Assert.Equal(55m, finalRes.PayableAmount);
+        Assert.Equal(10m, finalRes.GovernmentFeesPaid);
+        Assert.Equal(5m, finalRes.RejectionFee);
+        Assert.Equal(40m, finalRes.BalanceAdjustment); // 55 - 10 - 5
+
+        var visaFinal = await db.SalesVisaApplicationsDbSet.FindAsync(1600L);
+        Assert.Equal("rejected", visaFinal!.ProcessingStatus);
+        Assert.Equal("Embassy refused visa", visaFinal.RejectionNote); // Preserved when final note empty
+        Assert.Equal("Refund after rejection", visaFinal.RefundNote);
+        Assert.Equal(5m, visaFinal.Profit);
+        Assert.Equal(45m, (await db.HeadsDbSet.FindAsync(70L))!.Balance); // 5 + 40 recredit
+    }
+
+    [Fact]
+    public async Task TryAutoCompleteOperatorVisaWorkAsync_WithZeroVerifiedFee_TransitionsUnderReviewToOperatorWorkComplete()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 1605,
+            DocumentNumber = "TXSVISA-1605",
+            UserId = 2,
+            ClientType = "customer",
+            HeadId = 70,
+            ProcessingStatus = "under review",
+            PaymentStatus = "success",
+            PayableAmount = 40m,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 16051, FName = "Zero", LName = "Fee" }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.Add(new SalesVisaGovtFee
+        {
+            Id = 1606,
+            SalesVisaApplicantId = 16051,
+            Amount = 0m,
+            Description = "INITIAL PAYMENT",
+            Status = "verified",
+            AccountsPaymentId = 551
+        });
+        await db.SaveChangesAsync();
+
+        var svc = CreateWriteService(db, agentsClient);
+
+        var transitioned = await svc.TryAutoCompleteOperatorVisaWorkAsync("1605", CancellationToken.None);
+        Assert.True(transitioned);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1605L);
+        Assert.Equal("Operator Work Complete", visa!.ProcessingStatus);
+
+        // Calling manual CompleteOperatorVisaWorkAsync when status is already Operator Work Complete returns idempotent 409;
+        // also verify manual CompleteOperatorVisaWorkAsync works directly for 0 BHD verified fee from under review:
+        visa.ProcessingStatus = "under review";
+        await db.SaveChangesAsync();
+
+        var manualRes = await svc.CompleteOperatorVisaWorkAsync(1605, 88, CancellationToken.None);
+        Assert.True(manualRes.Success);
+        Assert.Equal("Operator Work Complete", manualRes.ProcessingStatus);
+        Assert.Equal(0m, manualRes.ApprovedInitialFee);
     }
 }

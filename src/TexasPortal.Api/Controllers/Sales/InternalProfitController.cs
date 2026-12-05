@@ -1,6 +1,8 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
+using TexasPortal.Application.Sales;
 using TexasPortal.Application.Sales.Profit;
 
 namespace TexasPortal.Api.Controllers.Sales;
@@ -11,10 +13,14 @@ namespace TexasPortal.Api.Controllers.Sales;
 public sealed class InternalProfitController : ControllerBase
 {
     private readonly ISalesmanProfitService _profitService;
+    private readonly IOperationsWriteService _operationsWriteService;
 
-    public InternalProfitController(ISalesmanProfitService profitService)
+    public InternalProfitController(
+        ISalesmanProfitService profitService,
+        IOperationsWriteService operationsWriteService)
     {
         _profitService = profitService;
+        _operationsWriteService = operationsWriteService;
     }
 
     /// <summary>
@@ -24,6 +30,12 @@ public sealed class InternalProfitController : ControllerBase
     [HttpPost("refresh/{bookingType}/{bookingIdOrRef}")]
     public async Task<IActionResult> RefreshProfit(string bookingType, string bookingIdOrRef, CancellationToken ct)
     {
+        var normType = (bookingType ?? string.Empty).Trim().ToLowerInvariant();
+        if (normType is "visa" or "visas" or "visa_application")
+        {
+            await _operationsWriteService.TryAutoCompleteOperatorVisaWorkAsync(bookingIdOrRef, ct);
+        }
+
         var record = await _profitService.FinalizeOrUpdateProfitAsync(bookingType, bookingIdOrRef, ct);
         return Ok(new
         {

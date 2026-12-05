@@ -54,6 +54,15 @@ public record OperatorCompleteVisaWorkResult(
     string? Message = null
 );
 
+public record MarkVisaRejectPendingResult(
+    bool Success,
+    int StatusCode,
+    long VisaId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    string? Message = null
+);
+
 public class ApplicationFile
 {
     public Stream Stream { get; set; } = null!;
@@ -92,6 +101,8 @@ public interface IOperationsWriteService
     Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, CancellationToken ct = default);
     Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, decimal additionalDeduction, CancellationToken ct = default);
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
+    Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default);
+    Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default);
 }
 
 public sealed class OperationsWriteService : IOperationsWriteService
@@ -391,8 +402,8 @@ public sealed class OperationsWriteService : IOperationsWriteService
 
                 booking.ProcessingStatus = "rejected";
                 if (!string.IsNullOrEmpty(path)) booking.RejectionDocument = path;
-                booking.RejectionNote = note;
-                booking.RefundNote = refundNote;
+                if (!string.IsNullOrWhiteSpace(note)) booking.RejectionNote = note.Trim();
+                if (!string.IsNullOrWhiteSpace(refundNote) || !string.IsNullOrWhiteSpace(booking.RefundNote)) booking.RefundNote = refundNote;
                 booking.RejectionFee = rejectionFee;
                 booking.ExpectedSupplierCost = actuallyPaidGovtFees;
                 booking.Profit = rejectionFee;
@@ -1302,6 +1313,48 @@ END CATCH;
         return await ExecuteCoreAsync(ct);
     }
 
+    private static bool IsAccountsApprovedFeeStatus(string? status) =>
+        string.Equals(status, "verified", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "posted", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "success", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<(bool HasApprovedFee, decimal ApprovedTotal)> ReconcileAndInspectVisaFeesAsync(
+        SalesVisaApplication booking,
+        CancellationToken ct)
+    {
+        var applicantIds = booking.Applicants.Select(a => a.Id).ToList();
+        var localFees = applicantIds.Count > 0
+            ? await _db.SalesVisaGovtFees.Where(g => applicantIds.Contains(g.SalesVisaApplicantId)).ToListAsync(ct)
+            : new List<SalesVisaGovtFee>();
+
+        decimal reconciledApproved = 0m;
+        try
+        {
+            var recInput = localFees.Select(f => new ReconciledFeeItem(
+                f.Id, f.Amount, f.Description, f.PaymentReference, f.Status
+            )).ToList();
+            var recResult = await _reconciliationService.ReconcileVisaFeesAsync(booking.Id, recInput, ct);
+            reconciledApproved = recResult.ApprovedSupplierCost;
+            if (applicantIds.Count > 0)
+            {
+                localFees = await _db.SalesVisaGovtFees
+                    .Where(g => applicantIds.Contains(g.SalesVisaApplicantId))
+                    .ToListAsync(ct);
+            }
+        }
+        catch
+        {
+            // Non-fatal fallback to already-synced fee statuses
+        }
+
+        var approvedFees = localFees.Where(f => f.Amount >= 0m && IsAccountsApprovedFeeStatus(f.Status)).ToList();
+        var hasApproved = approvedFees.Count > 0;
+        var approvedTotal = Math.Max(approvedFees.Sum(f => f.Amount), reconciledApproved);
+        return (hasApproved, approvedTotal);
+    }
+
     public async Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default)
     {
         var booking = await _db.SalesVisaApplications
@@ -1330,43 +1383,8 @@ END CATCH;
             return new OperatorCompleteVisaWorkResult(false, 400, id, booking.DocumentNumber, currentStatus, 0m, $"Operator work can only be completed while status is under review or processing (current: {booking.ProcessingStatus}).");
         }
 
-        var applicantIds = booking.Applicants.Select(a => a.Id).ToList();
-        var localFees = applicantIds.Count > 0
-            ? await _db.SalesVisaGovtFees.Where(g => applicantIds.Contains(g.SalesVisaApplicantId)).ToListAsync(ct)
-            : new List<SalesVisaGovtFee>();
-
-        decimal reconciledApproved = 0m;
-        try
-        {
-            var recInput = localFees.Select(f => new ReconciledFeeItem(
-                f.Id, f.Amount, f.Description, f.PaymentReference, f.Status
-            )).ToList();
-            var recResult = await _reconciliationService.ReconcileVisaFeesAsync(booking.Id, recInput, ct);
-            reconciledApproved = recResult.ApprovedSupplierCost;
-            if (applicantIds.Count > 0)
-            {
-                localFees = await _db.SalesVisaGovtFees
-                    .Where(g => applicantIds.Contains(g.SalesVisaApplicantId))
-                    .ToListAsync(ct);
-            }
-        }
-        catch
-        {
-            // Non-fatal fallback to already-synced fee statuses
-        }
-
-        static bool IsAccountsApprovedStatus(string? status) =>
-            string.Equals(status, "verified", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(status, "posted", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(status, "success", StringComparison.OrdinalIgnoreCase);
-
-        var approvedInitialFee = Math.Max(
-            localFees.Where(f => f.Amount > 0m && IsAccountsApprovedStatus(f.Status)).Sum(f => f.Amount),
-            reconciledApproved);
-
-        if (approvedInitialFee <= 0m)
+        var (hasApprovedInitialFee, approvedInitialFee) = await ReconcileAndInspectVisaFeesAsync(booking, ct);
+        if (!hasApprovedInitialFee)
         {
             return new OperatorCompleteVisaWorkResult(
                 false,
@@ -1398,6 +1416,100 @@ END CATCH;
             booking.ProcessingStatus,
             approvedInitialFee,
             "Operator work completed and handed off to Receptionist for approval/rejection."
+        );
+    }
+
+    public async Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(bookingIdOrRef)) return false;
+
+        var trimmed = bookingIdOrRef.Trim();
+        long.TryParse(trimmed, out var parsedId);
+
+        var booking = await _db.SalesVisaApplications
+            .Include(v => v.Applicants)
+            .FirstOrDefaultAsync(x =>
+                (parsedId > 0 && x.Id == parsedId) ||
+                x.DocumentNumber == trimmed ||
+                (trimmed.Length >= 5 && x.DocumentNumber != null && x.DocumentNumber.EndsWith(trimmed)), ct);
+
+        if (booking == null || booking.OperationClosed) return false;
+
+        var (hasApprovedInitialFee, _) = await ReconcileAndInspectVisaFeesAsync(booking, ct);
+        if (!hasApprovedInitialFee) return false;
+
+        var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        if (normStatus is not ("under review" or "processing")) return false;
+
+        booking.ProcessingStatus = "Operator Work Complete";
+        booking.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        return true;
+    }
+
+    public async Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null)
+        {
+            return new MarkVisaRejectPendingResult(false, 404, id, null, "", "Visa application not found.");
+        }
+
+        if (booking.OperationClosed)
+        {
+            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, booking.ProcessingStatus ?? "", "Cannot reject an operationally closed visa application.");
+        }
+
+        var currentStatus = (booking.ProcessingStatus ?? string.Empty).Trim();
+        var normStatus = currentStatus.ToLowerInvariant().Replace("_", " ");
+
+        if (normStatus == "reject pending")
+        {
+            return new MarkVisaRejectPendingResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Reject Pending", "Visa is already in Reject Pending status awaiting Accounts Portal settlement.");
+        }
+
+        if (normStatus == "rejected")
+        {
+            return new MarkVisaRejectPendingResult(false, 409, id, booking.DocumentNumber, currentStatus, "Visa application has already been rejected.");
+        }
+
+        if (normStatus != "operator work complete")
+        {
+            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be rejected after Operator Work Complete (current: {booking.ProcessingStatus}).");
+        }
+
+        booking.ProcessingStatus = "Reject Pending";
+        booking.RejectionNote = string.IsNullOrWhiteSpace(note) ? "Rejected by Receptionist" : note.Trim();
+        booking.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+            _db, booking.UserId, "visa_application", id, "reject_pending", booking.PayableAmount,
+            booking.RejectionNote, ct, booking.DocumentNumber);
+
+        return new MarkVisaRejectPendingResult(
+            true,
+            200,
+            booking.Id,
+            booking.DocumentNumber,
+            booking.ProcessingStatus,
+            "Visa marked Reject Pending. Accounts Portal will finalize settlement and rejection letter."
         );
     }
 }
