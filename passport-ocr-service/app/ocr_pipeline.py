@@ -42,6 +42,37 @@ def _get_tesseract_lang() -> str:
     return "eng"
 
 
+def _pil_to_bgr(pil_img: Image.Image) -> np.ndarray:
+    if pil_img.mode in ("RGBA", "LA") or (pil_img.mode == "P" and "transparency" in pil_img.info):
+        rgba = pil_img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        rgb = bg
+    else:
+        rgb = pil_img.convert("RGB")
+    return cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+
+
+def _crop_white_margins(bgr_img: np.ndarray) -> np.ndarray:
+    """Trim large white scanner/A4 margins so the passport keeps full resolution during resizing."""
+    h, w = bgr_img.shape[:2]
+    gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+    mask = gray < 242
+    coords = np.argwhere(mask)
+    if coords.size == 0:
+        return bgr_img
+    y0, x0 = coords.min(axis=0)
+    y1, x1 = coords.max(axis=0) + 1
+    bw = x1 - x0
+    bh = y1 - y0
+    # Only crop if margins removed a meaningful border and content box is still substantial
+    if bw < 200 or bh < 150:
+        return bgr_img
+    pad_x = max(16, int(bw * 0.03))
+    pad_y = max(16, int(bh * 0.03))
+    return bgr_img[max(0, y0 - pad_y) : min(h, y1 + pad_y), max(0, x0 - pad_x) : min(w, x1 + pad_x)]
+
+
 def iter_pages_bgr(file_bytes: bytes, filename: str = "", max_pdf_pages: int = 4) -> Iterator[np.ndarray]:
     is_pdf = filename.lower().endswith(".pdf") or file_bytes[:4] == b"%PDF"
     if is_pdf:
@@ -51,17 +82,17 @@ def iter_pages_bgr(file_bytes: bytes, filename: str = "", max_pdf_pages: int = 4
             raise ValueError("Uploaded PDF has no pages.")
         for page_idx in range(min(total, max_pdf_pages)):
             page = pdf[page_idx]
-            bitmap = page.render(scale=3.0)
-            pil_img = bitmap.to_pil().convert("RGB")
-            yield cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            bitmap = page.render(scale=4.0)
+            bgr = _pil_to_bgr(bitmap.to_pil())
+            yield _crop_white_margins(bgr)
         return
 
     pil_img = Image.open(io.BytesIO(file_bytes))
-    pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
-    yield cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    pil_img = ImageOps.exif_transpose(pil_img)
+    yield _crop_white_margins(_pil_to_bgr(pil_img))
 
 
-def _resize_for_ocr(img: np.ndarray, max_dim: int = 1800) -> np.ndarray:
+def _resize_for_ocr(img: np.ndarray, max_dim: int = 2200) -> np.ndarray:
     h, w = img.shape[:2]
     longest = max(h, w)
     if 900 <= longest <= max_dim:

@@ -155,3 +155,29 @@ def test_multipage_pdf_extracts_mrz_from_second_page():
     assert res.last_name == "Nair"
     assert res.first_name == "Ananya"
 
+
+def test_a4_pdf_with_small_passport_and_large_white_margins():
+    l1, l2 = _build_valid_td3(country="IND", surname="VERMA", given="ROHIT", doc_no="M3104928<", nat="IND", dob="910411", sex="M", exp="340115")
+    try:
+        font = ImageFont.truetype("consola.ttf", 26)
+    except Exception:
+        font = ImageFont.load_default()
+
+    # Large white A4 canvas (~2480x3508) with passport sitting in top-left quarter
+    a4 = Image.new("RGB", (2480, 3508), "white")
+    d = ImageDraw.Draw(a4)
+    d.rectangle([100, 100, 1050, 720], outline=(180, 180, 180), width=2)
+    d.text((130, 140), "REPUBLIC OF INDIA", fill="black", font=font)
+    d.text((130, 540), l1, fill="black", font=font)
+    d.text((130, 590), l2, fill="black", font=font)
+
+    pdf_buf = io.BytesIO()
+    a4.save(pdf_buf, format="PDF")
+
+    res = extract_passport_data(pdf_buf.getvalue(), "a4_scan.pdf")
+    assert res.mrz_verified is True
+    assert res.passport_number == "M3104928"
+    assert res.last_name == "Verma"
+    assert res.first_name == "Rohit"
+
+
