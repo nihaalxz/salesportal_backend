@@ -49,6 +49,12 @@ _AMBIGUOUS_PAIRS: dict[str, tuple[str, ...]] = {
     "8": ("B",),
 }
 
+# Anchors TD3 Line 2 starting at Nationality (index 10):
+# [3 nat chars][6 DOB + 1 cd][sex M/F/X/<][6 exp + 1 cd]
+_LINE2_ANCHOR_RE = re.compile(
+    r"([A-Z0-9<]{3})([0-9OQDILZGSB]{7})([MFPHX<1])([0-9OQDILZGSB]{7})"
+)
+
 
 @dataclass
 class PassportParseResult:
@@ -107,7 +113,39 @@ def _fix_alpha(s: str) -> str:
     return s.translate(_TO_ALPHA_MAP)
 
 
+def _align_line1(l1: str) -> str:
+    # Strip stray border noise before "P<" or "P[A-Z0-9<]{3}"
+    m = re.search(r"P[<A-Z][A-Z0-9<]{2,}", l1)
+    if m and m.start() > 0 and m.start() <= 6:
+        l1 = l1[m.start():]
+    return (l1 + "<" * 44)[:44]
+
+
+def _align_line2(l2: str) -> str:
+    """Re-align TD3 Line 2 using the invariant Nat+DOB+Sex+Expiry anchor to strip leading border noise."""
+    m = _LINE2_ANCHOR_RE.search(l2)
+    if m:
+        nat_start = m.start()
+        if nat_start > 10:
+            # Extra border character(s) prepended before index 0
+            shift = nat_start - 10
+            if shift <= 6:
+                l2 = l2[shift:]
+        elif nat_start in (8, 9):
+            # Missing leading 1-2 chars — pad left carefully only when clearly shifted
+            l2 = ("<" * (10 - nat_start)) + l2
+
+    if len(l2) < 44:
+        l2 = l2.ljust(44, "<")
+    elif len(l2) > 44:
+        l2 = l2[:44]
+    return l2
+
+
 def _repair_field_with_check_digit(raw_field: str, expected_cd: str, max_edits: int = 2) -> tuple[str, bool]:
+    if not expected_cd.isdigit():
+        return raw_field, False
+
     if compute_check_digit(raw_field) == expected_cd:
         return raw_field, True
 
@@ -137,10 +175,8 @@ def _parse_yymmdd(raw_yymmdd: str, is_expiry: bool) -> str:
     cur_yy = today.year % 100
 
     if is_expiry:
-        # Passports expire typically up to ~15 years ahead or recently expired
         year = 2000 + yy if yy <= cur_yy + 25 else 1900 + yy
     else:
-        # Birth dates above current 2-digit year belong to 1900s
         year = 1900 + yy if yy > cur_yy else 2000 + yy
 
     try:
@@ -156,19 +192,14 @@ def _title_words(s: str) -> str:
 
 
 def parse_td3_pair(raw_line1: str, raw_line2: str, today: date | None = None) -> PassportParseResult | None:
-    l1 = _normalize_mrz_chars(raw_line1)
-    l2 = _normalize_mrz_chars(raw_line2)
+    l1_norm = _normalize_mrz_chars(raw_line1)
+    l2_norm = _normalize_mrz_chars(raw_line2)
 
-    if len(l1) < 30 or len(l2) < 36:
+    if len(l1_norm) < 28 or len(l2_norm) < 34:
         return None
 
-    # Normalize length to 44 chars if slightly clipped/over-read on trailing brackets
-    l1 = (l1 + "<" * 44)[:44]
-    if len(l2) < 44:
-        l2 = l2.ljust(44, "<")
-    elif len(l2) > 44:
-        # Trim extra trailing '<' first before truncating
-        l2 = l2[:44]
+    l1 = _align_line1(l1_norm)
+    l2 = _align_line2(l2_norm)
 
     if not l1.startswith("P"):
         return None
@@ -207,7 +238,6 @@ def parse_td3_pair(raw_line1: str, raw_line2: str, today: date | None = None) ->
     composite_payload = f"{doc_fixed}{raw_doc_cd}{dob_fixed}{raw_dob_cd}{exp_fixed}{raw_exp_cd}{personal_zone}{personal_cd}"
     comp_ok = composite_cd.isdigit() and compute_check_digit(composite_payload) == composite_cd
 
-    # Normalize sex/gender -> UI prefix
     if sex_raw in ("F", "P"):
         gender = "F"
         prefix = "Ms."
@@ -295,21 +325,23 @@ def score_result(res: PassportParseResult) -> int:
 
 
 def find_best_td3_from_lines(lines: Iterable[str]) -> PassportParseResult | None:
-    normalized = [_normalize_mrz_chars(x) for x in lines if x and len(x.strip()) >= 15]
+    normalized = [_normalize_mrz_chars(x) for x in lines if x and len(x.strip()) >= 12]
     if not normalized:
         return None
 
     best: PassportParseResult | None = None
     best_score = -1
 
-    # Also support split OCR lines on the same row where two adjacent tokens form a 44-char MRZ line
     expanded = list(normalized)
     for i in range(len(normalized) - 1):
         combined = normalized[i] + normalized[i + 1]
-        if 38 <= len(combined) <= 52:
+        if 36 <= len(combined) <= 56:
             expanded.append(combined)
 
-    p_indices = [i for i, l in enumerate(expanded) if l.startswith("P") and ("<" in l or len(l) >= 35)]
+    p_indices = [
+        i for i, l in enumerate(expanded)
+        if ("P<" in l[:6] or (l.startswith("P") and ("<" in l or len(l) >= 34)))
+    ]
     for idx in p_indices:
         for offset in range(1, min(4, len(expanded) - idx)):
             cand = parse_td3_pair(expanded[idx], expanded[idx + offset])

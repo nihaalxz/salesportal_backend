@@ -93,3 +93,65 @@ def test_end_to_end_rotated_synthetic_passport_image():
     assert res.first_name == "Priya"
     assert res.nationality == "Indian"
     assert res.mrz_verified is True
+
+
+def test_anchor_aligns_lines_with_leading_border_noise():
+    l1, l2 = _build_valid_td3(country="BHR", surname="HASSAN", given="ZAID", doc_no="B7723401<", nat="BHR", dob="900318", sex="M", exp="320410")
+    noisy_l1 = "I|" + l1
+    noisy_l2 = "|1" + l2
+    res = parse_td3_pair(noisy_l1, noisy_l2, today=date(2026, 12, 6))
+    assert res is not None
+    assert res.mrz_verified is True
+    assert res.passport_number == "B7723401"
+    assert res.last_name == "Hassan"
+    assert res.first_name == "Zaid"
+    assert res.nationality == "Bahraini"
+
+
+def test_end_to_end_14deg_tilted_passport_image():
+    l1, l2 = _build_valid_td3(country="PAK", surname="KHAN", given="AMIR", doc_no="AB9182734", nat="PAK", dob="890105", sex="M", exp="301215")
+    img = Image.new("RGB", (980, 640), (242, 242, 242))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("consola.ttf", 28)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((40, 80), "ISLAMIC REPUBLIC OF PAKISTAN", fill="black", font=font)
+    draw.text((40, 470), l1, fill="black", font=font)
+    draw.text((40, 520), l2, fill="black", font=font)
+
+    tilted = img.rotate(14, expand=True, fillcolor=(235, 235, 235))
+    buf = io.BytesIO()
+    tilted.save(buf, format="PNG")
+
+    res = extract_passport_data(buf.getvalue(), "tilted_passport.png")
+    assert res.mrz_verified is True
+    assert res.passport_number == "AB9182734"
+    assert res.nationality == "Pakistani"
+
+
+def test_multipage_pdf_extracts_mrz_from_second_page():
+    l1, l2 = _build_valid_td3(country="IND", surname="NAIR", given="ANANYA", doc_no="T5519204<", nat="IND", dob="970822", sex="F", exp="330501")
+    try:
+        font = ImageFont.truetype("consola.ttf", 28)
+    except Exception:
+        font = ImageFont.load_default()
+
+    cover = Image.new("RGB", (950, 620), "white")
+    ImageDraw.Draw(cover).text((120, 220), "PASSPORT COVER PAGE", fill="black", font=font)
+
+    bio = Image.new("RGB", (950, 620), "white")
+    d = ImageDraw.Draw(bio)
+    d.text((40, 80), "REPUBLIC OF INDIA", fill="black", font=font)
+    d.text((40, 470), l1, fill="black", font=font)
+    d.text((40, 520), l2, fill="black", font=font)
+
+    pdf_buf = io.BytesIO()
+    cover.save(pdf_buf, format="PDF", save_all=True, append_images=[bio])
+
+    res = extract_passport_data(pdf_buf.getvalue(), "passport.pdf")
+    assert res.mrz_verified is True
+    assert res.passport_number == "T5519204"
+    assert res.last_name == "Nair"
+    assert res.first_name == "Ananya"
+
