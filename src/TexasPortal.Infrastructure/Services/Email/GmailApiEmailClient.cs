@@ -302,7 +302,7 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
     public async Task SendMessageAsync(UserEmailAccount account, SendEmailCommandRequest request, CancellationToken ct = default)
     {
         var http = await CreateAuthorizedClientAsync(account, ct);
-        var mime = BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments);
+        var mime = BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments, requireRecipient: true);
 
         using var ms = new MemoryStream();
         await mime.WriteToAsync(ms, ct);
@@ -321,14 +321,21 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
 
         if (!string.IsNullOrWhiteSpace(request.DraftIdToDelete))
         {
-            await DeleteDraftByMessageIdAsync(http, request.DraftIdToDelete, ct);
+            try
+            {
+                await DeleteDraftByMessageIdAsync(http, request.DraftIdToDelete, ct);
+            }
+            catch
+            {
+                // Best-effort draft cleanup after message has already been sent
+            }
         }
     }
 
     public async Task<string> SaveDraftAsync(UserEmailAccount account, SaveDraftCommandRequest request, CancellationToken ct = default)
     {
         var http = await CreateAuthorizedClientAsync(account, ct);
-        var mime = BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments);
+        var mime = BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments, requireRecipient: false);
 
         using var ms = new MemoryStream();
         await mime.WriteToAsync(ms, ct);
@@ -406,6 +413,21 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         }
     }
 
+    private static void AddParsedAddresses(InternetAddressList target, string? raw, string fieldName)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        var normalized = raw.Replace(';', ',');
+        try
+        {
+            foreach (var addr in InternetAddressList.Parse(normalized))
+                target.Add(addr);
+        }
+        catch (Exception ex)
+        {
+            throw new ArgumentException($"Invalid email address in {fieldName}: {ex.Message}", ex);
+        }
+    }
+
     internal static MimeMessage BuildMimeMessage(
         UserEmailAccount account,
         string to,
@@ -415,17 +437,18 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         string? htmlBody,
         string? textBody,
         string? inReplyTo,
-        IReadOnlyList<EmailAttachmentUpload> attachments)
+        IReadOnlyList<EmailAttachmentUpload> attachments,
+        bool requireRecipient = false)
     {
         var msg = new MimeMessage();
-        msg.From.Add(new MailboxAddress(account.DisplayName ?? account.EmailAddress, account.EmailAddress));
+        var displayName = string.IsNullOrWhiteSpace(account.DisplayName) ? account.EmailAddress : account.DisplayName.Trim();
+        msg.From.Add(new MailboxAddress(displayName, account.EmailAddress));
 
-        if (!string.IsNullOrWhiteSpace(to))
-            foreach (var addr in InternetAddressList.Parse(to)) msg.To.Add(addr);
-        if (!string.IsNullOrWhiteSpace(cc))
-            foreach (var addr in InternetAddressList.Parse(cc)) msg.Cc.Add(addr);
-        if (!string.IsNullOrWhiteSpace(bcc))
-            foreach (var addr in InternetAddressList.Parse(bcc)) msg.Bcc.Add(addr);
+        AddParsedAddresses(msg.To, to, "To");
+        AddParsedAddresses(msg.Cc, cc, "Cc");
+        AddParsedAddresses(msg.Bcc, bcc, "Bcc");
+        if (requireRecipient && msg.To.Count == 0 && msg.Cc.Count == 0 && msg.Bcc.Count == 0)
+            throw new ArgumentException("Please enter at least one valid recipient email address.");
 
         msg.Subject = subject ?? "";
         if (!string.IsNullOrWhiteSpace(inReplyTo))
@@ -433,8 +456,8 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
 
         var builder = new BodyBuilder
         {
-            HtmlBody = htmlBody,
-            TextBody = textBody ?? (string.IsNullOrWhiteSpace(htmlBody) ? "" : null)
+            HtmlBody = string.IsNullOrWhiteSpace(htmlBody) ? null : htmlBody,
+            TextBody = !string.IsNullOrWhiteSpace(textBody) ? textBody : (string.IsNullOrWhiteSpace(htmlBody) ? "" : null)
         };
 
         foreach (var att in attachments)

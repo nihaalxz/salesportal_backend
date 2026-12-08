@@ -9,6 +9,7 @@ using MailKit.Net.Imap;
 using MailKit.Net.Smtp;
 using MailKit.Search;
 using MailKit.Security;
+using Microsoft.Extensions.Logging;
 using MimeKit;
 using TexasPortal.Application.Sales.Email;
 using TexasPortal.Contracts.Sales.Email;
@@ -18,17 +19,20 @@ namespace TexasPortal.Infrastructure.Services.Email;
 
 public sealed class ImapSmtpEmailClient : IEmailProviderClient
 {
+    private const int ClientTimeoutMs = 25_000;
     private readonly IEmailCredentialProtector _protector;
+    private readonly ILogger<ImapSmtpEmailClient> _logger;
 
-    public ImapSmtpEmailClient(IEmailCredentialProtector protector)
+    public ImapSmtpEmailClient(IEmailCredentialProtector protector, ILogger<ImapSmtpEmailClient> logger)
     {
         _protector = protector;
+        _logger = logger;
     }
 
     private async Task<ImapClient> ConnectImapAsync(UserEmailAccount account, CancellationToken ct)
     {
         var password = _protector.Unprotect(account.EncryptedPassword ?? "");
-        var client = new ImapClient();
+        var client = new ImapClient { Timeout = ClientTimeoutMs };
         var port = account.ImapPort ?? 993;
         var sslOption = account.ImapUseSsl
             ? (port == 143 ? SecureSocketOptions.StartTls : SecureSocketOptions.SslOnConnect)
@@ -41,7 +45,7 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
 
     public async Task TestConnectionAsync(UserEmailAccount account, string plainPassword, CancellationToken ct = default)
     {
-        using var imap = new ImapClient();
+        using var imap = new ImapClient { Timeout = ClientTimeoutMs };
         var imapPort = account.ImapPort ?? 993;
         var imapSsl = account.ImapUseSsl
             ? (imapPort == 143 ? SecureSocketOptions.StartTls : SecureSocketOptions.SslOnConnect)
@@ -50,7 +54,7 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
         await imap.AuthenticateAsync(account.EmailAddress, plainPassword, ct);
         await imap.DisconnectAsync(true, ct);
 
-        using var smtp = new SmtpClient();
+        using var smtp = new SmtpClient { Timeout = ClientTimeoutMs };
         var smtpPort = account.SmtpPort ?? 465;
         var smtpSsl = account.SmtpUseSsl
             ? (smtpPort == 587 ? SecureSocketOptions.StartTls : SecureSocketOptions.SslOnConnect)
@@ -60,17 +64,29 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
         await smtp.DisconnectAsync(true, ct);
     }
 
+    private static IMailFolder? TryGetSpecialFolder(ImapClient client, SpecialFolder specialFolder)
+    {
+        try
+        {
+            return client.GetFolder(specialFolder);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static IMailFolder ResolveFolder(ImapClient client, string folder)
     {
         var norm = (folder ?? "inbox").Trim().ToLowerInvariant();
         if (norm == "sent")
-            return client.GetFolder(SpecialFolder.Sent) ?? TryFindFolder(client, "Sent", "Sent Items", "Sent Messages") ?? client.Inbox;
+            return TryGetSpecialFolder(client, SpecialFolder.Sent) ?? TryFindFolder(client, "Sent", "Sent Items", "Sent Messages", "INBOX.Sent") ?? client.Inbox;
         if (norm == "drafts")
-            return client.GetFolder(SpecialFolder.Drafts) ?? TryFindFolder(client, "Drafts", "Draft") ?? client.Inbox;
+            return TryGetSpecialFolder(client, SpecialFolder.Drafts) ?? TryFindFolder(client, "Drafts", "Draft", "INBOX.Drafts") ?? client.Inbox;
         if (norm == "trash")
-            return client.GetFolder(SpecialFolder.Trash) ?? TryFindFolder(client, "Trash", "Deleted Items", "Bin", "Deleted") ?? client.Inbox;
+            return TryGetSpecialFolder(client, SpecialFolder.Trash) ?? TryFindFolder(client, "Trash", "Deleted Items", "Bin", "Deleted", "INBOX.Trash") ?? client.Inbox;
         if (norm == "starred")
-            return client.GetFolder(SpecialFolder.Flagged) ?? client.Inbox;
+            return TryGetSpecialFolder(client, SpecialFolder.Flagged) ?? client.Inbox;
         return client.Inbox;
     }
 
@@ -78,11 +94,21 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
     {
         try
         {
-            var personal = client.GetFolder(client.PersonalNamespaces[0]);
-            var folders = personal.GetSubfolders(false);
+            var candidates = new List<IMailFolder>();
+            if (client.PersonalNamespaces.Count > 0)
+            {
+                var personal = client.GetFolder(client.PersonalNamespaces[0]);
+                candidates.AddRange(personal.GetSubfolders(false));
+            }
+            if (client.Inbox != null)
+            {
+                candidates.AddRange(client.Inbox.GetSubfolders(false));
+            }
             foreach (var name in names)
             {
-                var match = folders.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                var match = candidates.FirstOrDefault(f =>
+                    f.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                    f.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (match != null) return match;
             }
         }
@@ -284,7 +310,7 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
         var password = _protector.Unprotect(account.EncryptedPassword ?? "");
         var mime = GmailApiEmailClient.BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments);
 
-        using var smtp = new SmtpClient();
+        using var smtp = new SmtpClient { Timeout = ClientTimeoutMs };
         var smtpPort = account.SmtpPort ?? 465;
         var smtpSsl = account.SmtpUseSsl
             ? (smtpPort == 587 ? SecureSocketOptions.StartTls : SecureSocketOptions.SslOnConnect)
@@ -295,33 +321,41 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
         await smtp.SendAsync(mime, ct);
         await smtp.DisconnectAsync(true, ct);
 
-        // Append to Sent folder if not Gmail (Gmail SMTP auto-saves Sent)
+        // Append to Sent folder if not Gmail (Gmail SMTP auto-saves Sent).
+        // Best-effort: never fail the HTTP send request after SMTP has already accepted the message.
         bool isGmail = (account.SmtpHost ?? "").Contains("gmail.com", StringComparison.OrdinalIgnoreCase);
         if (!isGmail || !string.IsNullOrWhiteSpace(request.DraftIdToDelete))
         {
-            using var imap = await ConnectImapAsync(account, ct);
-            if (!isGmail)
+            try
             {
-                var sentFolder = ResolveFolder(imap, "sent");
-                if (sentFolder != imap.Inbox)
+                using var imap = await ConnectImapAsync(account, ct);
+                if (!isGmail)
                 {
-                    await sentFolder.OpenAsync(FolderAccess.ReadWrite, ct);
-                    await sentFolder.AppendAsync(mime, MessageFlags.Seen, ct);
-                    await sentFolder.CloseAsync(false, ct);
+                    var sentFolder = ResolveFolder(imap, "sent");
+                    if (sentFolder != imap.Inbox)
+                    {
+                        await sentFolder.OpenAsync(FolderAccess.ReadWrite, ct);
+                        await sentFolder.AppendAsync(mime, MessageFlags.Seen, ct);
+                        await sentFolder.CloseAsync(false, ct);
+                    }
                 }
+                if (!string.IsNullOrWhiteSpace(request.DraftIdToDelete) && uint.TryParse(request.DraftIdToDelete, out var draftUid))
+                {
+                    var drafts = ResolveFolder(imap, "drafts");
+                    if (drafts != imap.Inbox)
+                    {
+                        await drafts.OpenAsync(FolderAccess.ReadWrite, ct);
+                        await drafts.AddFlagsAsync(new UniqueId(draftUid), MessageFlags.Deleted, true, ct);
+                        await drafts.ExpungeAsync(ct);
+                        await drafts.CloseAsync(false, ct);
+                    }
+                }
+                await imap.DisconnectAsync(true, ct);
             }
-            if (!string.IsNullOrWhiteSpace(request.DraftIdToDelete) && uint.TryParse(request.DraftIdToDelete, out var draftUid))
+            catch (Exception ex)
             {
-                var drafts = ResolveFolder(imap, "drafts");
-                if (drafts != imap.Inbox)
-                {
-                    await drafts.OpenAsync(FolderAccess.ReadWrite, ct);
-                    await drafts.AddFlagsAsync(new UniqueId(draftUid), MessageFlags.Deleted, true, ct);
-                    await drafts.ExpungeAsync(ct);
-                    await drafts.CloseAsync(false, ct);
-                }
+                _logger.LogWarning(ex, "SMTP message sent for {Email}, but post-send IMAP Sent/Draft sync failed.", account.EmailAddress);
             }
-            await imap.DisconnectAsync(true, ct);
         }
     }
 

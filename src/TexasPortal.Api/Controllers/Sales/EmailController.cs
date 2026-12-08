@@ -1,11 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using MailKit.Net.Imap;
+using MailKit.Net.Smtp;
+using MailKit.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using TexasPortal.Application.Common.Interfaces;
 using TexasPortal.Application.Sales.Email;
 using TexasPortal.Contracts.Sales.Email;
@@ -21,12 +27,40 @@ public sealed class EmailController : ControllerBase
     private readonly IEmailService _emailService;
     private readonly IAiEmailDraftService _aiDraftService;
     private readonly ICurrentUser _currentUser;
+    private readonly ILogger<EmailController> _logger;
 
-    public EmailController(IEmailService emailService, IAiEmailDraftService aiDraftService, ICurrentUser currentUser)
+    public EmailController(
+        IEmailService emailService,
+        IAiEmailDraftService aiDraftService,
+        ICurrentUser currentUser,
+        ILogger<EmailController> logger)
     {
         _emailService = emailService;
         _aiDraftService = aiDraftService;
         _currentUser = currentUser;
+        _logger = logger;
+    }
+
+    private IActionResult MapEmailException(Exception ex, string title, long userId)
+    {
+        _logger.LogError(ex, "Email operation '{Title}' failed for UserId={UserId}", title, userId);
+        return ex switch
+        {
+            ArgumentException or FormatException or MimeKit.ParseException =>
+                Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest, title: title),
+            AuthenticationException =>
+                Problem(detail: $"Email server authentication failed: {ex.Message}", statusCode: StatusCodes.Status400BadRequest, title: title),
+            SmtpCommandException or SmtpProtocolException =>
+                Problem(detail: $"SMTP error: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
+            ImapCommandException or ImapProtocolException =>
+                Problem(detail: $"IMAP error: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
+            SocketException or TimeoutException or HttpRequestException =>
+                Problem(detail: $"Unable to reach mail server: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
+            InvalidOperationException =>
+                Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest, title: title),
+            _ =>
+                Problem(detail: $"Email operation failed: {ex.Message}", statusCode: StatusCodes.Status500InternalServerError, title: title)
+        };
     }
 
     private bool TryGetUserId(out long userId)
@@ -146,8 +180,15 @@ public sealed class EmailController : ControllerBase
     public async Task<IActionResult> GetFolders([FromQuery] long? accountId = null, CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        var res = await _emailService.GetFoldersAsync(userId, accountId, ct);
-        return Ok(res);
+        try
+        {
+            var res = await _emailService.GetFoldersAsync(userId, accountId, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Load Folders Failed", userId);
+        }
     }
 
     [HttpGet("messages")]
@@ -162,8 +203,15 @@ public sealed class EmailController : ControllerBase
         if (!TryGetUserId(out var userId)) return Unauthorized();
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 50);
-        var res = await _emailService.ListMessagesAsync(userId, folder, page, pageSize, q, accountId, ct);
-        return Ok(res);
+        try
+        {
+            var res = await _emailService.ListMessagesAsync(userId, folder, page, pageSize, q, accountId, ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "List Messages Failed", userId);
+        }
     }
 
     [HttpGet("messages/{folder}/{messageId}")]
@@ -175,8 +223,15 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        var res = await _emailService.GetMessageAsync(userId, folder, messageId, markAsRead, accountId, ct);
-        return res == null ? NotFound() : Ok(res);
+        try
+        {
+            var res = await _emailService.GetMessageAsync(userId, folder, messageId, markAsRead, accountId, ct);
+            return res == null ? NotFound() : Ok(res);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Load Message Failed", userId);
+        }
     }
 
     [HttpGet("messages/{folder}/{messageId}/attachments/{attachmentId}")]
@@ -188,9 +243,16 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        var res = await _emailService.GetAttachmentAsync(userId, folder, messageId, attachmentId, accountId, ct);
-        if (res == null) return NotFound();
-        return File(res.Value.Content, res.Value.ContentType, res.Value.FileName);
+        try
+        {
+            var res = await _emailService.GetAttachmentAsync(userId, folder, messageId, attachmentId, accountId, ct);
+            if (res == null) return NotFound();
+            return File(res.Value.Content, res.Value.ContentType, res.Value.FileName);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Download Attachment Failed", userId);
+        }
     }
 
     [HttpPost("messages/send")]
@@ -210,13 +272,20 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        var uploads = await ReadAttachmentsAsync(attachments, ct);
-        await _emailService.SendMessageAsync(
-            userId,
-            new SendEmailCommandRequest(to, cc, bcc, subject, htmlBody, textBody, inReplyTo, threadId, draftIdToDelete, uploads),
-            accountId,
-            ct);
-        return Ok(new { Sent = true });
+        try
+        {
+            var uploads = await ReadAttachmentsAsync(attachments, ct);
+            await _emailService.SendMessageAsync(
+                userId,
+                new SendEmailCommandRequest(to, cc, bcc, subject, htmlBody, textBody, inReplyTo, threadId, draftIdToDelete, uploads),
+                accountId,
+                ct);
+            return Ok(new { Sent = true });
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Send Email Failed", userId);
+        }
     }
 
     [HttpPost("drafts")]
@@ -234,13 +303,20 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        var uploads = await ReadAttachmentsAsync(attachments, ct);
-        var res = await _emailService.SaveDraftAsync(
-            userId,
-            new SaveDraftCommandRequest(draftId, to, cc, bcc, subject, htmlBody, textBody, uploads),
-            accountId,
-            ct);
-        return Ok(res);
+        try
+        {
+            var uploads = await ReadAttachmentsAsync(attachments, ct);
+            var res = await _emailService.SaveDraftAsync(
+                userId,
+                new SaveDraftCommandRequest(draftId, to, cc, bcc, subject, htmlBody, textBody, uploads),
+                accountId,
+                ct);
+            return Ok(res);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Save Draft Failed", userId);
+        }
     }
 
     [HttpPatch("messages/{folder}/{messageId}/flags")]
@@ -252,8 +328,15 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        await _emailService.UpdateFlagsAsync(userId, folder, messageId, request, accountId, ct);
-        return NoContent();
+        try
+        {
+            await _emailService.UpdateFlagsAsync(userId, folder, messageId, request, accountId, ct);
+            return NoContent();
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Update Email Flags Failed", userId);
+        }
     }
 
     [HttpPost("messages/{folder}/{messageId}/trash")]
@@ -264,8 +347,15 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        await _emailService.MoveToTrashAsync(userId, folder, messageId, accountId, ct);
-        return NoContent();
+        try
+        {
+            await _emailService.MoveToTrashAsync(userId, folder, messageId, accountId, ct);
+            return NoContent();
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Move Email to Trash Failed", userId);
+        }
     }
 
     [HttpDelete("messages/{folder}/{messageId}")]
@@ -276,8 +366,15 @@ public sealed class EmailController : ControllerBase
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
-        await _emailService.DeletePermanentlyAsync(userId, folder, messageId, accountId, ct);
-        return NoContent();
+        try
+        {
+            await _emailService.DeletePermanentlyAsync(userId, folder, messageId, accountId, ct);
+            return NoContent();
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Delete Email Failed", userId);
+        }
     }
 
     private static async Task<IReadOnlyList<EmailAttachmentUpload>> ReadAttachmentsAsync(List<IFormFile>? files, CancellationToken ct)
