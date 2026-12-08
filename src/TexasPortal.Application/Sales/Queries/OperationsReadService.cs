@@ -24,6 +24,7 @@ public sealed class OperationsReadService : IOperationsReadService
     private readonly IAgentsApiClient _agentsApiClient;
     private readonly IOperationalAssignmentClient _assignmentClient;
     private readonly TexasPortal.Application.Sales.Services.ISupplierCostReconciliationService _reconciliationService;
+    private readonly IOperationsWriteService? _writeService;
     private readonly Microsoft.Extensions.Logging.ILogger<OperationsReadService>? _logger;
 
     public OperationsReadService(
@@ -32,7 +33,8 @@ public sealed class OperationsReadService : IOperationsReadService
         IAgentsApiClient agentsApiClient,
         IOperationalAssignmentClient assignmentClient,
         TexasPortal.Application.Sales.Services.ISupplierCostReconciliationService reconciliationService,
-        Microsoft.Extensions.Logging.ILogger<OperationsReadService>? logger = null)
+        Microsoft.Extensions.Logging.ILogger<OperationsReadService>? logger = null,
+        IOperationsWriteService? writeService = null)
     {
         _db = db;
         _dbContextFactory = dbContextFactory;
@@ -40,6 +42,7 @@ public sealed class OperationsReadService : IOperationsReadService
         _assignmentClient = assignmentClient;
         _reconciliationService = reconciliationService;
         _logger = logger;
+        _writeService = writeService;
     }
 
     public async Task<IEnumerable<SalesmanResponse>> GetSalesmenAsync(CancellationToken ct)
@@ -1921,6 +1924,19 @@ public sealed class OperationsReadService : IOperationsReadService
                 (!string.IsNullOrWhiteSpace(result.ApprovalNote) || !string.IsNullOrWhiteSpace(result.VisaDocument)))
             {
                 effectiveStatus = "approved";
+            }
+
+            if (_writeService != null &&
+                !result.OperationClosed &&
+                string.IsNullOrWhiteSpace(result.ApprovalNote) &&
+                string.IsNullOrWhiteSpace(result.VisaDocument) &&
+                (effectiveStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ") is ("under review" or "processing") &&
+                govtFees.Any(f => f.Amount >= 0m && OperationsWriteService.IsAccountsApprovedFeeStatus(f.Status)))
+            {
+                if (await _writeService.TryAutoCompleteOperatorVisaWorkAsync(result.Id.ToString(), ct))
+                {
+                    effectiveStatus = "Operator Work Complete";
+                }
             }
 
             var effectiveSupplierCost = reconciliation.EffectiveSupplierCost;

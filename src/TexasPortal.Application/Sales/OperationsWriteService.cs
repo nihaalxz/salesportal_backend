@@ -1314,7 +1314,7 @@ END CATCH;
         return await ExecuteCoreAsync(ct);
     }
 
-    private static bool IsAccountsApprovedFeeStatus(string? status) =>
+    internal static bool IsAccountsApprovedFeeStatus(string? status) =>
         string.Equals(status, "verified", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(status, "paid", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(status, "approved", StringComparison.OrdinalIgnoreCase) ||

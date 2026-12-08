@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasPortal.Application.Common.Interfaces;
+using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales;
 using TexasPortal.Application.Sales.Accounts;
 using TexasPortal.Application.Sales.Profit;
@@ -129,6 +130,21 @@ public class DealCancellationTests
         public Task<IEnumerable<SalesmanProfitRecord>> GetSalesmanProfitRecordsAsync(long salesmanId, DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default) => Task.FromResult<IEnumerable<SalesmanProfitRecord>>([]);
         public Task EnsureSalesmanProfitRecordsAsync(long salesmanId, CancellationToken ct = default) => Task.CompletedTask;
         public Task<BackfillReport> BackfillAllProfitRecordsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    private sealed class FakeAssignmentClient : IOperationalAssignmentClient
+    {
+        public Task<IReadOnlyDictionary<long, OperationalAssignmentSummary>> GetActiveAssignmentsAsync(
+            string entityType, IEnumerable<long> entityIds, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyDictionary<long, OperationalAssignmentSummary>>(
+                new Dictionary<long, OperationalAssignmentSummary>());
+    }
+
+    private sealed class SingleDbContextFactory : ISalesPortalDbContextFactory
+    {
+        private readonly ISalesPortalDbContext _db;
+        public SingleDbContextFactory(ISalesPortalDbContext db) => _db = db;
+        public ISalesPortalDbContext CreateDbContext() => _db;
     }
 
     private static OperationsWriteService CreateWriteService(SalesPortalDbContext db, FakeAgentsClient agentsClient)
@@ -839,5 +855,62 @@ public class DealCancellationTests
         Assert.Equal(85m, head!.Balance); // 10 + 75 recredit
         Assert.Single(profitSpy.FinalizedRejections);
         Assert.Equal(("Visa", 701L, 5m), profitSpy.FinalizedRejections[0]);
+    }
+
+    [Fact]
+    public async Task GetVisaApplicationByIdAsync_WithVerifiedFeeAndUnderReviewStatus_AutoCompletesOperatorWork()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+        var writeSvc = CreateWriteService(db, agentsClient);
+
+        db.UsersDbSet.Add(new User { Id = 2, Name = "Test Salesman", Email = "sales@ex.com", Password = "hash" });
+        db.HeadsDbSet.Add(new Head { Id = 81, FirstName = "Sabith", LastName = "M", Email = "s@ex.com", MobileNo = "123", Address = "Manama", Balance = 0m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 1610,
+            DocumentNumber = "TXSVISA270602",
+            UserId = 2,
+            ClientType = "customer",
+            HeadId = 81,
+            VisaPackName = "14 - DAYS VISIT VISA SINGLE ENTRY",
+            ProcessingStatus = "under review",
+            PaymentStatus = "success",
+            PayableAmount = 13m,
+            ExpectedSupplierCost = 10m,
+            Profit = 3m,
+            OperationClosed = false,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 16101, FName = "Ahmad Sharoof", LName = "", PayableAmount = 13m }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.Add(new SalesVisaGovtFee
+        {
+            Id = 16102,
+            SalesVisaApplicantId = 16101,
+            Amount = 5m,
+            Description = "INITIAL PAYMENT",
+            Status = "verified",
+            AccountsPaymentId = 13181
+        });
+        await db.SaveChangesAsync();
+
+        var readSvc = new OperationsReadService(
+            db,
+            new SingleDbContextFactory(db),
+            agentsClient,
+            new FakeAssignmentClient(),
+            new FakeReconciliationService(),
+            logger: null,
+            writeService: writeSvc);
+
+        var detail = await readSvc.GetVisaApplicationByIdAsync(1610, CancellationToken.None);
+
+        Assert.NotNull(detail);
+        Assert.Equal("Operator Work Complete", detail!.ProcessingStatus);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1610L);
+        Assert.Equal("Operator Work Complete", visa!.ProcessingStatus);
     }
 }

@@ -98,21 +98,21 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
             .OrderBy(f => f.CreatedAt)
             .ToListAsync(ct);
 
-        if (unlinkedVisaFees.Count == 0)
+        var reconciledBookingIds = new HashSet<long>();
+
+        if (unlinkedVisaFees.Count > 0)
         {
-            return;
-        }
+            _logger.LogInformation("GovtFeeSync: Found {Count} unlinked Visa govt fees to reconcile.", unlinkedVisaFees.Count);
 
-        _logger.LogInformation("GovtFeeSync: Found {Count} unlinked Visa govt fees to reconcile.", unlinkedVisaFees.Count);
+            var groupedByApp = unlinkedVisaFees
+                .Where(f => f.SalesVisaApplicant?.SalesVisaApplication != null)
+                .GroupBy(f => f.SalesVisaApplicant.SalesVisaApplicationId);
 
-        var groupedByApp = unlinkedVisaFees
-            .Where(f => f.SalesVisaApplicant?.SalesVisaApplication != null)
-            .GroupBy(f => f.SalesVisaApplicant.SalesVisaApplicationId);
-
-        foreach (var group in groupedByApp)
-        {
-            var bookingId = group.Key;
-            var booking = group.First().SalesVisaApplicant.SalesVisaApplication;
+            foreach (var group in groupedByApp)
+            {
+                var bookingId = group.Key;
+                reconciledBookingIds.Add(bookingId);
+                var booking = group.First().SalesVisaApplicant.SalesVisaApplication;
             var applicant = group.First().SalesVisaApplicant;
             var processedBy = applicant.ProcessedBy ?? booking.UserId;
 
@@ -192,6 +192,42 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "GovtFeeSync: Failed to reconcile Visa booking #{BookingId}", bookingId);
+            }
+            }
+        }
+
+        if (writeService != null)
+        {
+            // Recover recent visas (post-auto-complete rollout) whose fees were verified on a read path after a missed webhook.
+            var recoveryCutoffUtc = new DateTime(2026, 12, 5, 11, 40, 0, DateTimeKind.Utc);
+            var stuckVisaIds = await db.SalesVisaApplications
+                .AsNoTracking()
+                .Where(v => !v.OperationClosed &&
+                            v.UpdatedAt >= recoveryCutoffUtc &&
+                            (v.ProcessingStatus.ToLower() == "under review" ||
+                             v.ProcessingStatus.ToLower() == "under_review" ||
+                             v.ProcessingStatus.ToLower() == "processing") &&
+                            v.Applicants.Any(a => a.GovtFees.Any(g =>
+                                g.Amount >= 0 &&
+                                (g.Status.ToLower() == "verified" ||
+                                 g.Status.ToLower() == "paid" ||
+                                 g.Status.ToLower() == "approved" ||
+                                 g.Status.ToLower() == "posted" ||
+                                 g.Status.ToLower() == "success"))))
+                .Select(v => v.Id)
+                .ToListAsync(ct);
+
+            foreach (var visaId in stuckVisaIds)
+            {
+                if (reconciledBookingIds.Contains(visaId)) continue;
+                try
+                {
+                    await writeService.TryAutoCompleteOperatorVisaWorkAsync(visaId.ToString(), ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "GovtFeeSync: Failed auto-complete recovery for Visa booking #{BookingId}", visaId);
+                }
             }
         }
     }

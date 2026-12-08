@@ -3068,6 +3068,12 @@ public sealed class InternalOperationsController : ControllerBase
         if (string.IsNullOrWhiteSpace(serviceType) || string.IsNullOrWhiteSpace(bookingIdOrRef)) return;
         try
         {
+            var normType = serviceType.Trim().ToLowerInvariant();
+            if (normType is "visa" or "visas" or "visa_application")
+            {
+                await _writeService.TryAutoCompleteOperatorVisaWorkAsync(bookingIdOrRef, ct);
+            }
+
             var profitService = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Profit.ISalesmanProfitService>();
             if (profitService != null)
             {
