@@ -1020,11 +1020,12 @@ END CATCH;
                 string.Equals(currentProcessingStatus, "documents resubmitted", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(currentProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase);
+                string.Equals(currentProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "approved", StringComparison.OrdinalIgnoreCase);
 
             if (!isCancellableStatus)
             {
-                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, or operator work complete (current: {currentProcessingStatus}).");
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, or approved (current: {currentProcessingStatus}).");
             }
 
             static bool IsApprovedFee(string? status, long? accountsPaymentId) =>

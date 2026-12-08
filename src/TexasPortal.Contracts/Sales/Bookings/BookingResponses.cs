@@ -241,6 +241,7 @@ public sealed class FlightBookingDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long UserId { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }
@@ -282,6 +283,7 @@ public sealed class HotelBookingDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long UserId { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }
@@ -349,6 +351,7 @@ public sealed class VisaApplicationDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long UserId { get; init; }
+    public string? SalesmanName { get; init; }
     public int CountryId { get; init; }
     public string? CountryName { get; set; }
     public int VisaPackId { get; init; }
@@ -398,6 +401,7 @@ public sealed class VfsAppointmentDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }
@@ -441,6 +445,7 @@ public sealed class HolidayPackageDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }
@@ -489,6 +494,7 @@ public sealed class TransportationDetailResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public long CreatedBy { get; init; }
+    public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string? ClientType { get; init; }

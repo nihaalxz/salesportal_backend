@@ -769,4 +769,75 @@ public class DealCancellationTests
         Assert.Equal("Operator Work Complete", manualRes.ProcessingStatus);
         Assert.Equal(0m, manualRes.ApprovedInitialFee);
     }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_ApprovedVisa_Succeeds()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+        var profitSpy = new CapturingProfitService();
+        var querySvc = new CustomerAccountQueryService(db, agentsClient);
+        var recSvc = new ReceivableService(db, null!);
+        var cmdSvc = new CustomerAccountCommandService(db, new PaymentAllocationEngine(), querySvc, recSvc, agentsClient);
+
+        var svc = new OperationsWriteService(
+            db,
+            new FakeQueueNotification(),
+            new FakeReconciliationService(),
+            new FakeLedgerNotification(),
+            new FakeWalletNotification(),
+            profitSpy,
+            agentsClient,
+            cmdSvc,
+            new FakeOutstandingNotification());
+
+        db.HeadsDbSet.Add(new Head { Id = 80, FirstName = "App", LastName = "Cust", Email = "app@ex.com", MobileNo = "123", Address = "Manama", Balance = 10m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 701,
+            DocumentNumber = "TXSVISA-0701",
+            UserId = 1,
+            ClientType = "customer",
+            HeadId = 80,
+            ProcessingStatus = "approved",
+            PaymentStatus = "success",
+            PayableAmount = 95m,
+            ExpectedSupplierCost = 15m,
+            Profit = 80m,
+            OperationClosed = false,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 7011, FName = "Approved", LName = "Visa" }
+            }
+        });
+        db.SalesVisaGovtFeesDbSet.Add(new SalesVisaGovtFee
+        {
+            Id = 7012,
+            SalesVisaApplicantId = 7011,
+            Amount = 15m,
+            Description = "INITIAL PAYMENT",
+            Status = "verified",
+            AccountsPaymentId = 901
+        });
+        await db.SaveChangesAsync();
+
+        var res = await svc.DealCancelBookingAsync("visa", 701, 99, "Cancelled after approval", 5m, CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Equal("Deal Cancelled", res.ProcessingStatus);
+        Assert.True(res.OperationClosed);
+        Assert.Equal(15m, res.ApprovedSupplierCost);
+        Assert.Equal(5m, res.AdditionalDeduction);
+        Assert.Equal(75m, res.RecreditedAmount);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(701L);
+        Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
+        Assert.True(visa.OperationClosed);
+        Assert.Equal(5m, visa.Profit);
+
+        var head = await db.HeadsDbSet.FindAsync(80L);
+        Assert.Equal(85m, head!.Balance); // 10 + 75 recredit
+        Assert.Single(profitSpy.FinalizedRejections);
+        Assert.Equal(("Visa", 701L, 5m), profitSpy.FinalizedRejections[0]);
+    }
 }
