@@ -758,7 +758,11 @@ public class SalesmanProfitService : ISalesmanProfitService
     {
         var q = _db.SalesmanProfitRecords.AsNoTracking().Where(r => r.SalesmanId == salesmanId);
         if (startDate.HasValue) q = q.Where(r => r.BookingCreatedAt >= startDate.Value);
-        if (endDate.HasValue) q = q.Where(r => r.BookingCreatedAt <= endDate.Value);
+        if (endDate.HasValue)
+        {
+            var effectiveEnd = NormalizeEndDateInclusive(endDate.Value);
+            q = q.Where(r => r.BookingCreatedAt <= effectiveEnd);
+        }
 
         var records = await q.OrderByDescending(r => r.BookingCreatedAt).ToListAsync(ct);
         if (records.Count == 0) return Enumerable.Empty<SalesmanProfitItemDto>();
@@ -852,10 +856,17 @@ public class SalesmanProfitService : ISalesmanProfitService
     {
         var q = _db.SalesmanProfitRecords.AsNoTracking().Where(r => r.SalesmanId == salesmanId);
         if (startDate.HasValue) q = q.Where(r => r.BookingCreatedAt >= startDate.Value);
-        if (endDate.HasValue) q = q.Where(r => r.BookingCreatedAt <= endDate.Value);
+        if (endDate.HasValue)
+        {
+            var effectiveEnd = NormalizeEndDateInclusive(endDate.Value);
+            q = q.Where(r => r.BookingCreatedAt <= effectiveEnd);
+        }
 
         return await q.OrderByDescending(r => r.BookingCreatedAt).ToListAsync(ct);
     }
+
+    private static DateTime NormalizeEndDateInclusive(DateTime endDate) =>
+        endDate.TimeOfDay == TimeSpan.Zero ? endDate.Date.AddDays(1).AddTicks(-1) : endDate;
 
     // ─── Backfill All Booking Historical Data Idempotently ─────────────────
     

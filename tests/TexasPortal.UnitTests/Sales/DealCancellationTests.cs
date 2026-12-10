@@ -913,4 +913,68 @@ public class DealCancellationTests
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1610L);
         Assert.Equal("Operator Work Complete", visa!.ProcessingStatus);
     }
+
+    [Fact]
+    public async Task GetSalesmanProfitItemDtosAsync_DateOnlyEndDate_IncludesSameDayBookings()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+        var createdMidDay = new DateTime(2026, 12, 10, 14, 42, 52, DateTimeKind.Utc);
+
+        db.HeadsDbSet.Add(new Head { Id = 90, FirstName = "Customer", LastName = "A", Email = "c@ex.com", MobileNo = "123", Address = "Manama", Balance = 0m, Type = "customer" });
+        db.FlightBookingsDbSet.Add(new FlightBooking
+        {
+            Id = 283,
+            DocumentNumber = "TXSFLT624630",
+            UserId = 8,
+            ClientType = "customer",
+            HeadId = 90,
+            FromLocation = "BAH",
+            ToLocation = "DXB",
+            PaymentMethod = "credit",
+            PaymentStatus = "success",
+            ProcessingStatus = "success",
+            PayableAmount = 118.000m,
+            ExpectedSupplierCost = 0m,
+            Profit = 3.731m,
+            CreatedAt = createdMidDay
+        });
+        db.SalesmanProfitRecordsDbSet.Add(new SalesmanProfitRecord
+        {
+            Id = 12283,
+            SalesmanId = 8,
+            BookingType = "Flight",
+            BookingId = 283,
+            DocumentNumber = "TXSFLT624630",
+            PayableAmount = 118.000m,
+            FinalSupplierCost = 114.269m,
+            ProfitAmount = 3.731m,
+            ProfitType = ProfitType.Normal,
+            SupplierCostSource = SupplierCostSource.Approved,
+            AccountsApprovedTotal = 114.269m,
+            IsFinal = true,
+            BookingCreatedAt = createdMidDay,
+            FinalizedAt = createdMidDay,
+            LastReconciledAt = createdMidDay,
+            CreatedAt = createdMidDay,
+            UpdatedAt = createdMidDay
+        });
+        await db.SaveChangesAsync();
+
+        var profitSvc = new SalesmanProfitService(
+            db,
+            agentsClient,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SalesmanProfitService>.Instance);
+
+        var startDate = new DateTime(2026, 12, 10);
+        var endDate = new DateTime(2026, 12, 10);
+
+        var dtos = (await profitSvc.GetSalesmanProfitItemDtosAsync(8, startDate, endDate, CancellationToken.None)).ToList();
+        var records = (await profitSvc.GetSalesmanProfitRecordsAsync(8, startDate, endDate, CancellationToken.None)).ToList();
+
+        Assert.Single(dtos);
+        Assert.Equal(114.269m, dtos[0].AccountsApprovedTotal);
+        Assert.Single(records);
+        Assert.Equal(114.269m, records[0].FinalSupplierCost);
+    }
 }
