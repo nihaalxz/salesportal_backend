@@ -216,6 +216,7 @@ public sealed class OtherServiceDetailResponse
     public string? ServiceName { get; set; }
     public string? Narration { get; set; }
     public System.Collections.Generic.List<OtherServiceApplicantResponse> Applicants { get; set; } = new();
+    public System.Collections.Generic.List<OtherServiceDocumentResponse> Documents { get; set; } = new();
     public decimal PayableAmount { get; set; }
     public decimal ExpectedSupplierCost { get; set; }
     public decimal Profit { get; set; }
@@ -232,6 +233,17 @@ public sealed class OtherServiceDetailResponse
     public DateTime? CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public System.Collections.Generic.List<HotelGuestResponse> Guests { get; set; } = new();
+}
+
+public sealed class OtherServiceDocumentResponse
+{
+    public long Id { get; init; }
+    public string DocumentType { get; init; } = null!;
+    public string FileName { get; init; } = null!;
+    public string DocumentPath { get; init; } = null!;
+    public string? ContentType { get; init; }
+    public long FileSizeBytes { get; init; }
+    public DateTime? CreatedAt { get; init; }
 }
 
 public sealed class FlightBookingDetailResponse
@@ -561,4 +573,23 @@ public sealed class OpenDealsSummaryResponse
     public decimal TotalExpectedCost { get; set; }
     public decimal TotalExpectedProfit { get; set; }
     public System.Collections.Generic.Dictionary<string, int> ServiceBreakdown { get; set; } = new();
+}
+
+public sealed class UnifiedBookingSummaryResponse
+{
+    public long Id { get; init; }
+    public string? DocumentNumber { get; init; }
+    public string ServiceType { get; init; } = null!;
+    public string ServiceLabel { get; init; } = null!;
+    public string? HeadName { get; init; }
+    public string? Details { get; init; }
+    public string? PrimaryPerson { get; init; }
+    public string? PaymentMethod { get; init; }
+    public string PaymentStatus { get; init; } = null!;
+    public string ProcessingStatus { get; init; } = null!;
+    public bool IsDealClosed { get; init; }
+    public bool OperationClosed { get; init; }
+    public decimal PayableAmount { get; init; }
+    public DateTime? TravelOrEventDate { get; init; }
+    public DateTime? CreatedAt { get; init; }
 }

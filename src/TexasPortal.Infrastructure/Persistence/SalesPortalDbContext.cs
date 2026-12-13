@@ -25,6 +25,7 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     public DbSet<VfsApplicant> VfsApplicantsDbSet { get; set; } = null!;
     public DbSet<HolidayPassenger> HolidayPassengersDbSet { get; set; } = null!;
     public DbSet<OtherServiceApplicant> OtherServiceApplicantsDbSet { get; set; } = null!;
+    public DbSet<OtherServiceDocument> OtherServiceDocumentsDbSet { get; set; } = null!;
     public DbSet<SalesVisaApplication> SalesVisaApplicationsDbSet { get; set; } = null!;
     public DbSet<SalesVisaApplicant> SalesVisaApplicantsDbSet { get; set; } = null!;
     public DbSet<VfsAppointment> VfsAppointmentsDbSet { get; set; } = null!;
@@ -57,6 +58,7 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     DbSet<VfsApplicant> ISalesPortalDbContext.VfsApplicants => VfsApplicantsDbSet;
     DbSet<HolidayPassenger> ISalesPortalDbContext.HolidayPassengers => HolidayPassengersDbSet;
     DbSet<OtherServiceApplicant> ISalesPortalDbContext.OtherServiceApplicants => OtherServiceApplicantsDbSet;
+    DbSet<OtherServiceDocument> ISalesPortalDbContext.OtherServiceDocuments => OtherServiceDocumentsDbSet;
     DbSet<SalesVisaApplication> ISalesPortalDbContext.SalesVisaApplications => SalesVisaApplicationsDbSet;
     DbSet<SalesVisaApplicant> ISalesPortalDbContext.SalesVisaApplicants => SalesVisaApplicantsDbSet;
     DbSet<VfsAppointment> ISalesPortalDbContext.VfsAppointments => VfsAppointmentsDbSet;

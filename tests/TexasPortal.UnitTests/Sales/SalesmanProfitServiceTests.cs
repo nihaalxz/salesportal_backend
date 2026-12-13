@@ -441,5 +441,45 @@ namespace TexasPortal.UnitTests.Sales
             Assert.Equal(7.000m, updated.ProfitAmount);
             Assert.True(updated.IsFinal);
         }
+
+        [Fact]
+        public async Task MonthlyAndPeriodFinalizedProfit_UsesClosedDateInsteadOfBookingDate()
+        {
+            using var db = CreateInMemoryDbContext();
+            var fakeClient = new FakeAgentsApiClient();
+
+            var novBookingDate = new DateTime(2026, 11, 20, 10, 0, 0, DateTimeKind.Utc);
+            var decClosedDate = new DateTime(2026, 12, 5, 14, 30, 0, DateTimeKind.Utc);
+
+            db.SalesmanProfitRecords.Add(new SalesmanProfitRecord
+            {
+                SalesmanId = 21,
+                BookingType = "Visa",
+                BookingId = 9901,
+                DocumentNumber = "TXSVISA-NOV-DEC",
+                PayableAmount = 100.000m,
+                FinalSupplierCost = 80.000m,
+                ProfitAmount = 20.000m,
+                IsFinal = true,
+                BookingCreatedAt = novBookingDate,
+                FinalizedAt = decClosedDate,
+                CreatedAt = novBookingDate,
+                UpdatedAt = decClosedDate
+            });
+            await db.SaveChangesAsync(default);
+
+            var service = new SalesmanProfitService(db, fakeClient, NullLogger<SalesmanProfitService>.Instance);
+
+            var novProfit = await service.GetMonthlyProfitAsync(21, 2026, 11);
+            var decProfit = await service.GetMonthlyProfitAsync(21, 2026, 12);
+
+            var novRecords = (await service.GetSalesmanProfitRecordsAsync(21, new DateTime(2026, 11, 1), new DateTime(2026, 11, 30))).ToList();
+            var decRecords = (await service.GetSalesmanProfitRecordsAsync(21, new DateTime(2026, 12, 1), new DateTime(2026, 12, 31))).ToList();
+
+            Assert.Equal(0m, novProfit);
+            Assert.Equal(20.000m, decProfit);
+            Assert.Empty(novRecords);
+            Assert.Single(decRecords);
+        }
     }
 }

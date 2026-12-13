@@ -504,12 +504,12 @@ public sealed class OperationsReadService : IOperationsReadService
 
         using var dbProfit = _dbContextFactory.CreateDbContext();
         var profitQuery = dbProfit.SalesmanProfitRecords.AsNoTracking().Where(x => x.IsFinal);
-        if (startDate.HasValue) profitQuery = profitQuery.Where(x => x.BookingCreatedAt >= startDate.Value);
+        if (startDate.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= startDate.Value);
         if (endDate.HasValue)
         {
             var eProfit = endDate.Value;
             if (eProfit.TimeOfDay == TimeSpan.Zero) eProfit = eProfit.Date.AddDays(1).AddTicks(-1);
-            profitQuery = profitQuery.Where(x => x.BookingCreatedAt <= eProfit);
+            profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) <= eProfit);
         }
         if (salesmanId.HasValue) profitQuery = profitQuery.Where(x => x.SalesmanId == salesmanId.Value);
         var finalProfitRecords = await profitQuery
@@ -624,7 +624,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 }
             }
 
-            // Include any finalized profit records for this service type that were not in items (e.g. historical or unmapped entries)
+            // Include finalized profit records closed in this period whose bookings were created in an earlier period
             if (!isOpenOnly)
             {
                 foreach (var r in finalProfitRecords.Where(x => string.Equals(x.BookingType, def.Type, StringComparison.OrdinalIgnoreCase)))
@@ -635,11 +635,8 @@ public sealed class OperationsReadService : IOperationsReadService
                     bool alreadyCounted = matchedKeys.Contains(idKey) || (docKey != null && matchedKeys.Contains(docKey));
                     if (!alreadyCounted)
                     {
-                        var approvedCost = r.AccountsApprovedTotal ?? r.FinalSupplierCost;
-                        cost += approvedCost;
                         finalProfit += r.ProfitAmount;
                         grossProfit += r.ProfitAmount;
-                        sales += r.PayableAmount;
                     }
                 }
             }
@@ -777,12 +774,12 @@ public sealed class OperationsReadService : IOperationsReadService
 
         using var dbProfit = _dbContextFactory.CreateDbContext();
         var profitQuery = dbProfit.SalesmanProfitRecords.AsNoTracking().Where(x => x.IsFinal);
-        if (startDate.HasValue) profitQuery = profitQuery.Where(x => x.BookingCreatedAt >= startDate.Value);
+        if (startDate.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= startDate.Value);
         if (endDate.HasValue)
         {
             var eProfit = endDate.Value;
             if (eProfit.TimeOfDay == TimeSpan.Zero) eProfit = eProfit.Date.AddDays(1).AddTicks(-1);
-            profitQuery = profitQuery.Where(x => x.BookingCreatedAt <= eProfit);
+            profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) <= eProfit);
         }
         var finalProfitRecords = await profitQuery
             .Select(x => new { x.SalesmanId, x.BookingType, x.BookingId, x.DocumentNumber, x.ProfitAmount })
@@ -2870,7 +2867,21 @@ public sealed class OperationsReadService : IOperationsReadService
                 IsDealClosed = x.IsDealClosed,
                 OperationClosed = x.OperationClosed,
                 CreatedAt = x.CreatedAt,
-                UpdatedAt = x.UpdatedAt
+                UpdatedAt = x.UpdatedAt,
+                Documents = x.Documents
+                    .OrderBy(d => d.CreatedAt)
+                    .ThenBy(d => d.Id)
+                    .Select(d => new OtherServiceDocumentResponse
+                    {
+                        Id = d.Id,
+                        DocumentType = d.DocumentType,
+                        FileName = d.FileName,
+                        DocumentPath = d.DocumentPath,
+                        ContentType = d.ContentType,
+                        FileSizeBytes = d.FileSizeBytes,
+                        CreatedAt = d.CreatedAt
+                    })
+                    .ToList()
             })
             .FirstOrDefaultAsync(ct);
     }
@@ -2881,9 +2892,14 @@ public sealed class OperationsReadService : IOperationsReadService
         int page, int pageSize, string? search, string? type = null, long? salesmanId = null, CancellationToken ct = default)
         => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy: null, sortOrder: null, ct);
 
-    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+    public Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
         int page, int pageSize, string? search, string? type, long? salesmanId,
         string? sortBy, string? sortOrder, CancellationToken ct = default)
+        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter: null, ct);
+
+    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+        int page, int pageSize, string? search, string? type, long? salesmanId,
+        string? sortBy, string? sortOrder, string? balanceFilter, CancellationToken ct = default)
     {
         var q = _db.Heads.AsNoTracking().Where(h => h.DeletedAt == null);
         if (salesmanId.HasValue && salesmanId.Value > 0)
@@ -2911,6 +2927,20 @@ public sealed class OperationsReadService : IOperationsReadService
         {
             var filterType = type.Trim().ToLower();
             q = q.Where(h => h.Type.ToLower() == filterType);
+        }
+
+        var normalizedBalance = (balanceFilter ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalizedBalance == "positive")
+        {
+            q = q.Where(h => h.Wallet > 0);
+        }
+        else if (normalizedBalance == "negative")
+        {
+            q = q.Where(h => h.Wallet < 0);
+        }
+        else if (normalizedBalance == "zero")
+        {
+            q = q.Where(h => h.Wallet == 0);
         }
 
         var normalizedSortBy = (sortBy ?? string.Empty).Trim().ToLowerInvariant();
@@ -2985,13 +3015,17 @@ public sealed class OperationsReadService : IOperationsReadService
         var customerCount = await q.CountAsync(h => string.IsNullOrWhiteSpace(h.Type) || h.Type.ToLower() == "customer" || h.Type.ToLower() == "head", ct);
         var agentCount = await q.CountAsync(h => h.Type.ToLower() == "agent", ct);
         var totalWallet = await q.SumAsync(h => (decimal?)h.Wallet, ct) ?? 0m;
+        var totalPositiveWallet = await q.Where(h => h.Wallet > 0).SumAsync(h => (decimal?)h.Wallet, ct) ?? 0m;
+        var totalNegativeWallet = await q.Where(h => h.Wallet < 0).SumAsync(h => (decimal?)h.Wallet, ct) ?? 0m;
 
         return new HeadSummaryStatsResponse
         {
             TotalCount = totalCount,
             CustomerCount = customerCount,
             AgentCount = agentCount,
-            TotalWallet = totalWallet
+            TotalWallet = totalWallet,
+            TotalPositiveWallet = totalPositiveWallet,
+            TotalNegativeWallet = totalNegativeWallet
         };
     }
 

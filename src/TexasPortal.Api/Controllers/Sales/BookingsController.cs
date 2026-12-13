@@ -73,6 +73,36 @@ public sealed class BookingsController : ControllerBase
     private static IActionResult StatusFilterError() =>
         new BadRequestObjectResult("paymentStatus must be: pending, paid, or partial");
 
+    // ─── Unified All Bookings ───────────────────────────────────────────────
+    /// <summary>Lists bookings across all 7 service types for the authenticated salesman.</summary>
+    [HttpGet("all")]
+    [ProducesResponseType(typeof(PagedResponse<UnifiedBookingSummaryResponse>), 200)]
+    [ProducesResponseType(400), ProducesResponseType(401)]
+    public async Task<IActionResult> GetAllBookings(
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
+        [FromQuery] string? serviceType = null,
+        [FromQuery] string? paymentStatus = null, [FromQuery] string? processingStatus = null,
+        [FromQuery] string? searchTerm = null, [FromQuery] string? search = null,
+        [FromQuery] System.DateTime? startDate = null, [FromQuery] System.DateTime? endDate = null,
+        [FromQuery] bool? isDealClosed = null, [FromQuery] string? dealStatus = null,
+        CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        if (page < 1 || pageSize is < 1 or > 1000) return BadRequest("Invalid paging parameters.");
+
+        var term = searchTerm ?? search;
+        bool? effectiveDealClosed = isDealClosed;
+        if (!effectiveDealClosed.HasValue && !string.IsNullOrWhiteSpace(dealStatus))
+        {
+            if (dealStatus.Equals("non_deal_closed", System.StringComparison.OrdinalIgnoreCase) || dealStatus.Equals("open", System.StringComparison.OrdinalIgnoreCase)) effectiveDealClosed = false;
+            else if (dealStatus.Equals("deal_closed", System.StringComparison.OrdinalIgnoreCase) || dealStatus.Equals("closed", System.StringComparison.OrdinalIgnoreCase)) effectiveDealClosed = true;
+        }
+
+        var query = new AllBookingsListQuery(page, pageSize, serviceType, paymentStatus, processingStatus, term, startDate, endDate, effectiveDealClosed);
+        var result = await _salesReadService.GetAllBookingsAsync(userId, query, ct);
+        return Ok(result);
+    }
+
     // ─── Flights ──────────────────────────────────────────────────────────────
     /// <summary>Lists flight bookings for the authenticated salesman.</summary>
     [HttpGet("flights")]
@@ -863,6 +893,164 @@ var result = await _salesReadService.GetTransportationsAsync(userId, new(page, p
 
         var result = await _salesReadService.GetOtherServiceByIdAsync(userId, id, ct);
         return result is null ? NotFound() : Ok(result);
+    }
+
+    /// <summary>Uploads one or more supporting documents (Dummy Ticket, NOC, Travel Insurance, etc.) for an other service booking.</summary>
+    [HttpPost("other/{id:long}/documents")]
+    [HttpPost("other-services/{id:long}/documents")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(52_428_800)]
+    [ProducesResponseType(typeof(System.Collections.Generic.List<OtherServiceDocumentResponse>), 200)]
+    [ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(404)]
+    public async Task<IActionResult> UploadOtherServiceDocuments(
+        [FromRoute] long id,
+        [FromForm] System.Collections.Generic.List<Microsoft.AspNetCore.Http.IFormFile>? files,
+        [FromForm] System.Collections.Generic.List<string>? documentTypes,
+        CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        if (files is null || files.Count == 0)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Bad Request",
+                Detail = "At least one file is required."
+            });
+        }
+
+        if (files.Count > DocumentUploadHelper.MaxFilesPerRequest)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Bad Request",
+                Detail = $"A maximum of {DocumentUploadHelper.MaxFilesPerRequest} files can be uploaded per request."
+            });
+        }
+
+        var db = HttpContext.RequestServices.GetRequiredService<TexasPortal.Application.Persistence.ISalesPortalDbContext>();
+        var exists = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+            db.OtherServices,
+            x => x.Id == id && x.CreatedBy == userId && x.DeletedAt == null,
+            ct);
+
+        if (!exists)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Status = 404,
+                Title = "Not Found",
+                Detail = "Other service booking not found or access denied."
+            });
+        }
+
+        var savedDiskPaths = new System.Collections.Generic.List<string>();
+        var entities = new System.Collections.Generic.List<TexasPortal.Domain.Entities.OtherServiceDocument>();
+
+        try
+        {
+            var now = System.DateTime.UtcNow;
+            for (var i = 0; i < files.Count; i++)
+            {
+                var file = files[i];
+                var saved = await DocumentUploadHelper.SaveValidatedDocumentAsync(file, "other_service_documents", _env.WebRootPath, ct);
+                savedDiskPaths.Add(saved.FullDiskPath);
+
+                var docType = (documentTypes != null && i < documentTypes.Count && !string.IsNullOrWhiteSpace(documentTypes[i]))
+                    ? documentTypes[i].Trim()
+                    : "Supporting Document";
+                if (docType.Length > 100) docType = docType[..100];
+
+                entities.Add(new TexasPortal.Domain.Entities.OtherServiceDocument
+                {
+                    OtherServiceId = id,
+                    DocumentType = docType,
+                    FileName = saved.OriginalFileName,
+                    DocumentPath = saved.RelativePath,
+                    ContentType = saved.ContentType,
+                    FileSizeBytes = saved.FileSizeBytes,
+                    UploadedBy = userId,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+
+            db.OtherServiceDocuments.AddRange(entities);
+            await db.SaveChangesAsync(ct);
+        }
+        catch (System.ArgumentException ex)
+        {
+            foreach (var p in savedDiskPaths)
+            {
+                if (System.IO.File.Exists(p)) System.IO.File.Delete(p);
+            }
+            return BadRequest(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Bad Request",
+                Detail = ex.Message
+            });
+        }
+        catch
+        {
+            foreach (var p in savedDiskPaths)
+            {
+                if (System.IO.File.Exists(p)) System.IO.File.Delete(p);
+            }
+            throw;
+        }
+
+        var responses = entities.ConvertAll(d => new OtherServiceDocumentResponse
+        {
+            Id = d.Id,
+            DocumentType = d.DocumentType,
+            FileName = d.FileName,
+            DocumentPath = d.DocumentPath,
+            ContentType = d.ContentType,
+            FileSizeBytes = d.FileSizeBytes,
+            CreatedAt = d.CreatedAt
+        });
+
+        return Ok(responses);
+    }
+
+    /// <summary>Deletes a supporting document from an other service booking owned by the authenticated salesman.</summary>
+    [HttpDelete("other/{id:long}/documents/{documentId:long}")]
+    [HttpDelete("other-services/{id:long}/documents/{documentId:long}")]
+    [ProducesResponseType(204)]
+    [ProducesResponseType(401), ProducesResponseType(404)]
+    public async Task<IActionResult> DeleteOtherServiceDocument(
+        [FromRoute] long id,
+        [FromRoute] long documentId,
+        CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var db = HttpContext.RequestServices.GetRequiredService<TexasPortal.Application.Persistence.ISalesPortalDbContext>();
+        var doc = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+            db.OtherServiceDocuments,
+            d => d.Id == documentId && d.OtherServiceId == id && d.OtherService.CreatedBy == userId && d.OtherService.DeletedAt == null,
+            ct);
+
+        if (doc is null)
+        {
+            return NotFound();
+        }
+
+        var relativePath = doc.DocumentPath;
+        db.OtherServiceDocuments.Remove(doc);
+        await db.SaveChangesAsync(ct);
+
+        DocumentUploadHelper.DeleteIfExists(relativePath, _env.WebRootPath);
+        return NoContent();
     }
 
     /// <summary>Gets details for a specific flight booking owned by the authenticated salesman.</summary>

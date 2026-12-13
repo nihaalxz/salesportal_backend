@@ -227,7 +227,7 @@ public sealed class SalesReadService : ISalesReadService
 
         var monthlyProfit = await _db.SalesmanProfitRecords
             .AsNoTracking()
-            .Where(x => x.SalesmanId == userId && x.IsFinal && x.BookingCreatedAt >= startOfMonth && x.BookingCreatedAt <= endOfMonth)
+            .Where(x => x.SalesmanId == userId && x.IsFinal && (x.FinalizedAt ?? x.UpdatedAt) >= startOfMonth && (x.FinalizedAt ?? x.UpdatedAt) <= endOfMonth)
             .SumAsync(x => (decimal?)x.ProfitAmount, ct) ?? 0m;
 
         var monthlyVolume = flightPayableM + hotelPayableM + visaPayableM + vfsPayableM + holidayPayableM + transportPayableM + otherPayableM;
@@ -1410,7 +1410,21 @@ public sealed class SalesReadService : ISalesReadService
                     a.IsInhouse,
                     a.SupplierId,
                     a.SupplierName
-                )).ToList()
+                )).ToList(),
+                Documents = x.Documents
+                    .OrderBy(d => d.CreatedAt)
+                    .ThenBy(d => d.Id)
+                    .Select(d => new OtherServiceDocumentResponse
+                    {
+                        Id = d.Id,
+                        DocumentType = d.DocumentType,
+                        FileName = d.FileName,
+                        DocumentPath = d.DocumentPath,
+                        ContentType = d.ContentType,
+                        FileSizeBytes = d.FileSizeBytes,
+                        CreatedAt = d.CreatedAt
+                    })
+                    .ToList()
             })
             .FirstOrDefaultAsync(ct);
 
@@ -2908,5 +2922,578 @@ public sealed class SalesReadService : ISalesReadService
         _db.Quotations.Remove(entity);
         await _db.SaveChangesAsync(ct);
         return true;
+    }
+
+    public async Task<PagedResponse<UnifiedBookingSummaryResponse>> GetAllBookingsAsync(
+        long userId,
+        AllBookingsListQuery query,
+        CancellationToken ct = default)
+    {
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 1000);
+        var takeLimit = page * pageSize;
+
+        var normalizedService = NormalizeUnifiedServiceType(query.ServiceType);
+        var paymentFilter = string.IsNullOrWhiteSpace(query.PaymentStatus) ? null : query.PaymentStatus.Trim().ToLower();
+        var processingFilter = string.IsNullOrWhiteSpace(query.ProcessingStatus) ? null : query.ProcessingStatus.Trim().ToLower();
+        var tokens = string.IsNullOrWhiteSpace(query.SearchTerm)
+            ? Array.Empty<string>()
+            : query.SearchTerm.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var startUtc = query.StartDate?.Date;
+        var endUtc = query.EndDate?.Date.AddDays(1).AddTicks(-1);
+
+        var totalCount = 0;
+        var candidates = new List<(string ServiceType, long Id, DateTime? CreatedAt)>();
+
+        bool Include(string serviceKey) => normalizedService == null || normalizedService == serviceKey;
+
+        // 1. Flights
+        IQueryable<TexasPortal.Domain.Entities.FlightBooking>? flightQuery = null;
+        if (Include("flights"))
+        {
+            flightQuery = _db.FlightBookings.AsNoTracking().Where(x => x.UserId == userId);
+            if (query.IsDealClosed.HasValue) flightQuery = flightQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) flightQuery = flightQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) flightQuery = flightQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                flightQuery = flightQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.FromLocation != null && EF.Functions.Like(x.FromLocation, $"%{tok}%")) ||
+                    (x.ToLocation != null && EF.Functions.Like(x.ToLocation, $"%{tok}%")) ||
+                    (x.AirlineCompany != null && EF.Functions.Like(x.AirlineCompany, $"%{tok}%")) ||
+                    (x.TicketPnr != null && EF.Functions.Like(x.TicketPnr, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    )) ||
+                    x.Passengers.Any(p => p.PassengerName != null && EF.Functions.Like(p.PassengerName, $"%{tok}%"))
+                );
+            }
+            totalCount += await flightQuery.CountAsync(ct);
+            var topFlights = await flightQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topFlights.Select(x => ("flights", x.Id, x.CreatedAt)));
+        }
+
+        // 2. Hotels
+        IQueryable<TexasPortal.Domain.Entities.HotelBooking>? hotelQuery = null;
+        if (Include("hotels"))
+        {
+            hotelQuery = _db.HotelBookings.AsNoTracking().Where(x => x.UserId == userId);
+            if (query.IsDealClosed.HasValue) hotelQuery = hotelQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) hotelQuery = hotelQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) hotelQuery = hotelQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                hotelQuery = hotelQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.GuestName != null && EF.Functions.Like(x.GuestName, $"%{tok}%")) ||
+                    (x.HotelName != null && EF.Functions.Like(x.HotelName, $"%{tok}%")) ||
+                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    ))
+                );
+            }
+            totalCount += await hotelQuery.CountAsync(ct);
+            var topHotels = await hotelQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topHotels.Select(x => ("hotels", x.Id, x.CreatedAt)));
+        }
+
+        // 3. Visas
+        var countryMap = new Dictionary<long, string>();
+        List<VisaCountryMasterResponse>? visaCountries = null;
+        if (Include("visas"))
+        {
+            if (_agentsApiClient != null)
+            {
+                try
+                {
+                    visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
+                    if (visaCountries != null)
+                    {
+                        foreach (var c in visaCountries) countryMap[c.Id] = c.Name;
+                    }
+                }
+                catch { }
+            }
+
+            var visaQuery = _db.SalesVisaApplications.AsNoTracking().Where(x => x.UserId == userId);
+            if (query.IsDealClosed.HasValue) visaQuery = visaQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) visaQuery = visaQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) visaQuery = visaQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                var matchingCountryIds = visaCountries?
+                    .Where(c => c.Name.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                    .Select(c => (int)c.Id)
+                    .ToList() ?? new List<int>();
+
+                visaQuery = visaQuery.Where(x =>
+                    (matchingCountryIds.Count > 0 && matchingCountryIds.Contains(x.CountryId)) ||
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.VisaPackName != null && EF.Functions.Like(x.VisaPackName, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    )) ||
+                    x.Applicants.Any(a =>
+                        (a.FName != null && EF.Functions.Like(a.FName, $"%{tok}%")) ||
+                        (a.LName != null && EF.Functions.Like(a.LName, $"%{tok}%")) ||
+                        (a.PassportNo != null && EF.Functions.Like(a.PassportNo, $"%{tok}%"))
+                    )
+                );
+            }
+            totalCount += await visaQuery.CountAsync(ct);
+            var topVisas = await visaQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topVisas.Select(x => ("visas", x.Id, x.CreatedAt)));
+        }
+
+        // 4. VFS
+        if (Include("vfs"))
+        {
+            var vfsQuery = _db.VfsAppointments.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+            if (query.IsDealClosed.HasValue) vfsQuery = vfsQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) vfsQuery = vfsQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) vfsQuery = vfsQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                vfsQuery = vfsQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                    (x.VisaType != null && EF.Functions.Like(x.VisaType, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    ))
+                );
+            }
+            totalCount += await vfsQuery.CountAsync(ct);
+            var topVfs = await vfsQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topVfs.Select(x => ("vfs", x.Id, (DateTime?)x.CreatedAt)));
+        }
+
+        // 5. Holidays
+        if (Include("holidays"))
+        {
+            var holidayQuery = _db.HolidayPackages.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+            if (query.IsDealClosed.HasValue) holidayQuery = holidayQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) holidayQuery = holidayQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) holidayQuery = holidayQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                holidayQuery = holidayQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.PassengerName != null && EF.Functions.Like(x.PassengerName, $"%{tok}%")) ||
+                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    ))
+                );
+            }
+            totalCount += await holidayQuery.CountAsync(ct);
+            var topHolidays = await holidayQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topHolidays.Select(x => ("holidays", x.Id, (DateTime?)x.CreatedAt)));
+        }
+
+        // 6. Transportation
+        if (Include("transport"))
+        {
+            var transportQuery = _db.Transportations.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+            if (query.IsDealClosed.HasValue) transportQuery = transportQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) transportQuery = transportQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) transportQuery = transportQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                transportQuery = transportQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                    (x.Pickup != null && EF.Functions.Like(x.Pickup, $"%{tok}%")) ||
+                    (x.Drop != null && EF.Functions.Like(x.Drop, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    ))
+                );
+            }
+            totalCount += await transportQuery.CountAsync(ct);
+            var topTransports = await transportQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topTransports.Select(x => ("transport", x.Id, (DateTime?)x.CreatedAt)));
+        }
+
+        // 7. Other Services
+        if (Include("other-services"))
+        {
+            var otherQuery = _db.OtherServices.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+            if (query.IsDealClosed.HasValue) otherQuery = otherQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (paymentFilter != null) otherQuery = otherQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+            if (processingFilter != null) otherQuery = otherQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+            if (startUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt >= startUtc.Value);
+            if (endUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt <= endUtc.Value);
+            foreach (var tok in tokens)
+            {
+                otherQuery = otherQuery.Where(x =>
+                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                    (x.ServiceName != null && EF.Functions.Like(x.ServiceName, $"%{tok}%")) ||
+                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                    (x.Narration != null && EF.Functions.Like(x.Narration, $"%{tok}%")) ||
+                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                    (x.Head != null && (
+                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                    ))
+                );
+            }
+            totalCount += await otherQuery.CountAsync(ct);
+            var topOthers = await otherQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
+            candidates.AddRange(topOthers.Select(x => ("other-services", x.Id, (DateTime?)x.CreatedAt)));
+        }
+
+        var pageSlice = candidates
+            .OrderByDescending(c => c.CreatedAt ?? DateTime.MinValue)
+            .ThenByDescending(c => c.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToList();
+
+        var resolvedMap = new Dictionary<(string ServiceType, long Id), UnifiedBookingSummaryResponse>();
+
+        var flightIds = pageSlice.Where(x => x.ServiceType == "flights").Select(x => x.Id).ToList();
+        if (flightIds.Count > 0)
+        {
+            var flights = await _db.FlightBookings.AsNoTracking()
+                .Where(x => flightIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.FromLocation, x.ToLocation, x.AirlineCompany, x.TravelDate,
+                    Passengers = x.Passengers.Select(p => p.PassengerName).ToList(),
+                    x.PaymentMethod, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var f in flights)
+            {
+                var pNames = string.Join(", ", f.Passengers.Where(p => !string.IsNullOrWhiteSpace(p)));
+                resolvedMap[("flights", f.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = f.Id,
+                    DocumentNumber = f.DocumentNumber,
+                    ServiceType = "flights",
+                    ServiceLabel = "Flight Tickets",
+                    HeadName = f.HeadName,
+                    Details = !string.IsNullOrWhiteSpace(f.AirlineCompany)
+                        ? $"{f.FromLocation} -> {f.ToLocation} ({f.AirlineCompany})"
+                        : $"{f.FromLocation} -> {f.ToLocation}",
+                    PrimaryPerson = string.IsNullOrWhiteSpace(pNames) ? null : pNames,
+                    PaymentMethod = f.PaymentMethod,
+                    PaymentStatus = f.PaymentStatus,
+                    ProcessingStatus = f.ProcessingStatus,
+                    IsDealClosed = f.IsDealClosed,
+                    OperationClosed = f.OperationClosed,
+                    PayableAmount = f.PayableAmount,
+                    TravelOrEventDate = f.TravelDate,
+                    CreatedAt = f.CreatedAt
+                };
+            }
+        }
+
+        var hotelIds = pageSlice.Where(x => x.ServiceType == "hotels").Select(x => x.Id).ToList();
+        if (hotelIds.Count > 0)
+        {
+            var hotels = await _db.HotelBookings.AsNoTracking()
+                .Where(x => hotelIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.HotelName, x.Country, x.Days, x.GuestName, x.CheckInDate,
+                    x.PaymentMethod, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var h in hotels)
+            {
+                var hotelLabel = !string.IsNullOrWhiteSpace(h.HotelName) ? $"{h.HotelName} ({h.Country})" : h.Country;
+                resolvedMap[("hotels", h.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = h.Id,
+                    DocumentNumber = h.DocumentNumber,
+                    ServiceType = "hotels",
+                    ServiceLabel = "Hotel Bookings",
+                    HeadName = h.HeadName,
+                    Details = $"{hotelLabel} · {h.Days}d",
+                    PrimaryPerson = h.GuestName,
+                    PaymentMethod = h.PaymentMethod,
+                    PaymentStatus = h.PaymentStatus,
+                    ProcessingStatus = h.ProcessingStatus,
+                    IsDealClosed = h.IsDealClosed,
+                    OperationClosed = h.OperationClosed,
+                    PayableAmount = h.PayableAmount,
+                    TravelOrEventDate = h.CheckInDate,
+                    CreatedAt = h.CreatedAt
+                };
+            }
+        }
+
+        var visaIds = pageSlice.Where(x => x.ServiceType == "visas").Select(x => x.Id).ToList();
+        if (visaIds.Count > 0)
+        {
+            var visas = await _db.SalesVisaApplications.AsNoTracking()
+                .Where(x => visaIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber, x.CountryId, x.VisaPackName,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    Applicants = x.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).ToList(),
+                    PaymentMethod = x.Applicants.OrderBy(a => a.Id).Select(a => a.PaymentMethod).FirstOrDefault(),
+                    x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var v in visas)
+            {
+                var cName = countryMap.TryGetValue(v.CountryId, out var cn) ? cn : null;
+                var aNames = string.Join(", ", v.Applicants.Where(n => !string.IsNullOrWhiteSpace(n)));
+                var details = !string.IsNullOrWhiteSpace(v.VisaPackName) && !string.IsNullOrWhiteSpace(cName)
+                    ? $"{v.VisaPackName} ({cName})"
+                    : (v.VisaPackName ?? cName);
+                resolvedMap[("visas", v.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = v.Id,
+                    DocumentNumber = v.DocumentNumber,
+                    ServiceType = "visas",
+                    ServiceLabel = "Visa Services",
+                    HeadName = v.HeadName,
+                    Details = details,
+                    PrimaryPerson = string.IsNullOrWhiteSpace(aNames) ? null : aNames,
+                    PaymentMethod = v.PaymentMethod,
+                    PaymentStatus = v.PaymentStatus,
+                    ProcessingStatus = v.ProcessingStatus,
+                    IsDealClosed = v.IsDealClosed,
+                    OperationClosed = v.OperationClosed,
+                    PayableAmount = v.PayableAmount,
+                    TravelOrEventDate = null,
+                    CreatedAt = v.CreatedAt
+                };
+            }
+        }
+
+        var vfsIds = pageSlice.Where(x => x.ServiceType == "vfs").Select(x => x.Id).ToList();
+        if (vfsIds.Count > 0)
+        {
+            var vfsList = await _db.VfsAppointments.AsNoTracking()
+                .Where(x => vfsIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.Country, x.VisaType, x.Name, x.AppointmentDate,
+                    x.PaymentMode, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var vf in vfsList)
+            {
+                resolvedMap[("vfs", vf.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = vf.Id,
+                    DocumentNumber = vf.DocumentNumber,
+                    ServiceType = "vfs",
+                    ServiceLabel = "VFS Service",
+                    HeadName = vf.HeadName,
+                    Details = $"{vf.Country} — {vf.VisaType}",
+                    PrimaryPerson = vf.Name,
+                    PaymentMethod = vf.PaymentMode,
+                    PaymentStatus = vf.PaymentStatus,
+                    ProcessingStatus = vf.ProcessingStatus,
+                    IsDealClosed = vf.IsDealClosed,
+                    OperationClosed = vf.OperationClosed,
+                    PayableAmount = vf.PayableAmount,
+                    TravelOrEventDate = vf.AppointmentDate,
+                    CreatedAt = vf.CreatedAt
+                };
+            }
+        }
+
+        var holidayIds = pageSlice.Where(x => x.ServiceType == "holidays").Select(x => x.Id).ToList();
+        if (holidayIds.Count > 0)
+        {
+            var holidays = await _db.HolidayPackages.AsNoTracking()
+                .Where(x => holidayIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.Country, x.Days, x.PassengerName,
+                    x.PaymentMode, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var hl in holidays)
+            {
+                resolvedMap[("holidays", hl.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = hl.Id,
+                    DocumentNumber = hl.DocumentNumber,
+                    ServiceType = "holidays",
+                    ServiceLabel = "Holiday Packages",
+                    HeadName = hl.HeadName,
+                    Details = $"{hl.Country} · {hl.Days}d",
+                    PrimaryPerson = hl.PassengerName,
+                    PaymentMethod = hl.PaymentMode,
+                    PaymentStatus = hl.PaymentStatus,
+                    ProcessingStatus = hl.ProcessingStatus,
+                    IsDealClosed = hl.IsDealClosed,
+                    OperationClosed = hl.OperationClosed,
+                    PayableAmount = hl.PayableAmount,
+                    TravelOrEventDate = null,
+                    CreatedAt = hl.CreatedAt
+                };
+            }
+        }
+
+        var transportIds = pageSlice.Where(x => x.ServiceType == "transport").Select(x => x.Id).ToList();
+        if (transportIds.Count > 0)
+        {
+            var transports = await _db.Transportations.AsNoTracking()
+                .Where(x => transportIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.Pickup, x.Drop, x.Name, x.DropDate,
+                    x.PaymentMethod, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var tr in transports)
+            {
+                resolvedMap[("transport", tr.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = tr.Id,
+                    DocumentNumber = tr.DocumentNumber,
+                    ServiceType = "transport",
+                    ServiceLabel = "Transportation",
+                    HeadName = tr.HeadName,
+                    Details = $"{tr.Pickup} -> {tr.Drop}",
+                    PrimaryPerson = tr.Name,
+                    PaymentMethod = tr.PaymentMethod,
+                    PaymentStatus = tr.PaymentStatus,
+                    ProcessingStatus = tr.ProcessingStatus,
+                    IsDealClosed = tr.IsDealClosed,
+                    OperationClosed = tr.OperationClosed,
+                    PayableAmount = tr.PayableAmount,
+                    TravelOrEventDate = tr.DropDate,
+                    CreatedAt = tr.CreatedAt
+                };
+            }
+        }
+
+        var otherIds = pageSlice.Where(x => x.ServiceType == "other-services").Select(x => x.Id).ToList();
+        if (otherIds.Count > 0)
+        {
+            var others = await _db.OtherServices.AsNoTracking()
+                .Where(x => otherIds.Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id, x.DocumentNumber,
+                    HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                    x.ServiceName, x.Name,
+                    x.PaymentMethod, x.PaymentStatus, x.ProcessingStatus,
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            foreach (var ot in others)
+            {
+                resolvedMap[("other-services", ot.Id)] = new UnifiedBookingSummaryResponse
+                {
+                    Id = ot.Id,
+                    DocumentNumber = ot.DocumentNumber,
+                    ServiceType = "other-services",
+                    ServiceLabel = "Other Services",
+                    HeadName = ot.HeadName,
+                    Details = ot.ServiceName,
+                    PrimaryPerson = ot.Name,
+                    PaymentMethod = ot.PaymentMethod,
+                    PaymentStatus = ot.PaymentStatus,
+                    ProcessingStatus = ot.ProcessingStatus,
+                    IsDealClosed = ot.IsDealClosed,
+                    OperationClosed = ot.OperationClosed,
+                    PayableAmount = ot.PayableAmount,
+                    TravelOrEventDate = null,
+                    CreatedAt = ot.CreatedAt
+                };
+            }
+        }
+
+        var orderedItems = pageSlice
+            .Select(c => resolvedMap.TryGetValue((c.ServiceType, c.Id), out var item) ? item : null)
+            .Where(x => x != null)
+            .Select(x => x!)
+            .ToList();
+
+        return PagedResponse<UnifiedBookingSummaryResponse>.Create(orderedItems, totalCount, page, pageSize);
+    }
+
+    private static string? NormalizeUnifiedServiceType(string? serviceType)
+    {
+        if (string.IsNullOrWhiteSpace(serviceType)) return null;
+        var s = serviceType.Trim().ToLowerInvariant();
+        return s switch
+        {
+            "all" => null,
+            "flight" or "flights" or "flight_booking" => "flights",
+            "hotel" or "hotels" or "hotel_booking" => "hotels",
+            "visa" or "visas" or "visa_application" => "visas",
+            "vfs" or "vfs_appointment" => "vfs",
+            "holiday" or "holidays" or "holiday_package" => "holidays",
+            "transport" or "transportation" or "transportations" => "transport",
+            "other" or "other-service" or "other-services" or "other_service" => "other-services",
+            _ => s
+        };
     }
 }

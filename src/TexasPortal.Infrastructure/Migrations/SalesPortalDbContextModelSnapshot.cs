@@ -2054,6 +2054,65 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.ToTable("other_service_applicants", (string)null);
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.OtherServiceDocument", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ContentType")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)")
+                        .HasColumnName("content_type");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DocumentPath")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("document_path");
+
+                    b.Property<string>("DocumentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("document_type");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<long>("FileSizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("file_size_bytes");
+
+                    b.Property<long>("OtherServiceId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("other_service_id");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("updated_at");
+
+                    b.Property<long>("UploadedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("uploaded_by");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OtherServiceId");
+
+                    b.ToTable("other_service_documents", (string)null);
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.OutboxMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4157,6 +4216,17 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Navigation("OtherService");
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.OtherServiceDocument", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.OtherService", "OtherService")
+                        .WithMany("Documents")
+                        .HasForeignKey("OtherServiceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("OtherService");
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.Quotation", b =>
                 {
                     b.HasOne("TexasPortal.Domain.Entities.Head", "Head")
@@ -4451,6 +4521,8 @@ namespace TexasPortal.Infrastructure.Migrations
             modelBuilder.Entity("TexasPortal.Domain.Entities.OtherService", b =>
                 {
                     b.Navigation("Applicants");
+
+                    b.Navigation("Documents");
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.Quotation", b =>

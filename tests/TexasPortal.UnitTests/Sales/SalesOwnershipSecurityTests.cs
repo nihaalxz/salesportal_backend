@@ -303,5 +303,149 @@ namespace TexasPortal.UnitTests.Sales
             Assert.NotNull(ownerAccess);
             Assert.Equal("RCP-00808", ownerAccess.ReceiptId);
         }
+
+        [Fact]
+        public async Task GetAllBookings_AggregatesAllSevenServices_EnforcesOwnershipSoftDeleteAndFilters()
+        {
+            var db = CreateInMemoryDbContext();
+            var service = new SalesReadService(db, new FakeAgentsApiClient(), new FakeOperationalAssignmentClient(), null!, new FakeSupplierCostReconciliationService());
+            var now = DateTime.UtcNow;
+
+            db.FlightBookings.Add(new FlightBooking
+            {
+                Id = 1, DocumentNumber = "TXSFLT001", UserId = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", FromLocation = "BAH", ToLocation = "DXB",
+                PaymentMethod = "cash", PayableAmount = 120m, CreatedAt = now.AddMinutes(-7)
+            });
+            db.FlightBookings.Add(new FlightBooking
+            {
+                Id = 2, DocumentNumber = "TXSFLT-OTHER", UserId = 999, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", FromLocation = "BAH", ToLocation = "LON",
+                PaymentMethod = "cash", PayableAmount = 999m, CreatedAt = now
+            });
+            db.HotelBookings.Add(new HotelBooking
+            {
+                Id = 3, DocumentNumber = "TXSHOTL001", UserId = 200, ClientType = "customer",
+                PaymentStatus = "pending", ProcessingStatus = "pending", Country = "UAE", HotelName = "Hilton",
+                GuestName = "Omar", Days = 3, CheckInDate = now.AddDays(5), PaymentMethod = "cash", PayableAmount = 220m, CreatedAt = now.AddMinutes(-6)
+            });
+            db.SalesVisaApplications.Add(new SalesVisaApplication
+            {
+                Id = 4, DocumentNumber = "TXSVISA001", UserId = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "processing", CountryId = 1, VisaPackId = 1,
+                VisaPackName = "Schengen Tourist", PayableAmount = 95m, CreatedAt = now.AddMinutes(-5)
+            });
+            db.VfsAppointments.Add(new VfsAppointment
+            {
+                Id = 5, DocumentNumber = "TXSVFS001", CreatedBy = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", Country = "UK", Name = "Jane Doe",
+                PaymentMode = "cash", Prefix = "Ms.", Supplier = "VFS", VisaType = "Visit", PayableAmount = 60m, CreatedAt = now.AddMinutes(-4)
+            });
+            db.VfsAppointments.Add(new VfsAppointment
+            {
+                Id = 6, DocumentNumber = "TXSVFS-DELETED", CreatedBy = 200, DeletedAt = now, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", Country = "UK", Name = "Deleted User",
+                PaymentMode = "cash", Prefix = "Ms.", Supplier = "VFS", VisaType = "Visit", PayableAmount = 60m, CreatedAt = now
+            });
+            db.HolidayPackages.Add(new HolidayPackage
+            {
+                Id = 7, DocumentNumber = "TXSHOL001", CreatedBy = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "success", Country = "Georgia", PassengerName = "Alice",
+                Days = 5, PaymentMode = "cash", Prefix = "Mrs.", Supplier = "Texas Travel", PayableAmount = 350m, CreatedAt = now.AddMinutes(-3)
+            });
+            db.Transportations.Add(new Transportation
+            {
+                Id = 8, DocumentNumber = "TXSTRANS001", CreatedBy = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", Name = "Bob", PaymentMethod = "cash",
+                Prefix = "Mr.", Supplier = "Texas Fleet", Pickup = "Airport", Drop = "Downtown", PayableAmount = 40m, CreatedAt = now.AddMinutes(-2)
+            });
+            db.OtherServices.Add(new OtherService
+            {
+                Id = 9, DocumentNumber = "TXSOTHR001", CreatedBy = 200, ClientType = "customer",
+                PaymentStatus = "paid", ProcessingStatus = "confirmed", PaymentMethod = "cash",
+                ServiceName = "Insurance", Prefix = "Mr.", Name = "David", PayableAmount = 15m, CreatedAt = now.AddMinutes(-1)
+            });
+
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            // All 7 owned & non-deleted services returned sorted descending by CreatedAt
+            var page1 = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 4));
+            Assert.Equal(7, page1.TotalCount);
+            Assert.Equal(4, page1.Items.Count);
+            Assert.Equal(new[] { "TXSOTHR001", "TXSTRANS001", "TXSHOL001", "TXSVFS001" }, page1.Items.Select(x => x.DocumentNumber).ToArray());
+
+            var page2 = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 2, PageSize: 4));
+            Assert.Equal(7, page2.TotalCount);
+            Assert.Equal(new[] { "TXSVISA001", "TXSHOTL001", "TXSFLT001" }, page2.Items.Select(x => x.DocumentNumber).ToArray());
+
+            // ServiceType filter
+            var hotelsOnly = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 10, ServiceType: "hotels"));
+            var hotel = Assert.Single(hotelsOnly.Items);
+            Assert.Equal("TXSHOTL001", hotel.DocumentNumber);
+            Assert.Equal("hotels", hotel.ServiceType);
+
+            // SearchTerm filter across services
+            var searchRes = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 10, SearchTerm: "Georgia"));
+            var hol = Assert.Single(searchRes.Items);
+            Assert.Equal("TXSHOL001", hol.DocumentNumber);
+        }
+
+        [Fact]
+        public async Task GetOtherServiceById_ReturnsOrderedDocuments_WhenOwned()
+        {
+            var db = CreateInMemoryDbContext();
+            var service = new SalesReadService(db, new FakeAgentsApiClient(), new FakeOperationalAssignmentClient(), null!, new FakeSupplierCostReconciliationService());
+            var now = DateTime.UtcNow;
+
+            db.OtherServices.Add(new OtherService
+            {
+                Id = 50,
+                DocumentNumber = "TXSOTHR050",
+                CreatedBy = 200,
+                ClientType = "customer",
+                ServiceName = "Travel Package Addons",
+                PaymentMethod = "cash",
+                PaymentStatus = "paid",
+                ProcessingStatus = "pending",
+                PayableAmount = 100m,
+                CreatedAt = now
+            });
+            db.OtherServiceDocuments.AddRange(
+                new OtherServiceDocument
+                {
+                    Id = 1,
+                    OtherServiceId = 50,
+                    DocumentType = "NOC",
+                    FileName = "noc.pdf",
+                    DocumentPath = "/uploads/other_service_documents/noc.pdf",
+                    ContentType = "application/pdf",
+                    FileSizeBytes = 2048,
+                    UploadedBy = 200,
+                    CreatedAt = now.AddMinutes(1)
+                },
+                new OtherServiceDocument
+                {
+                    Id = 2,
+                    OtherServiceId = 50,
+                    DocumentType = "Dummy Ticket",
+                    FileName = "dummy-ticket.pdf",
+                    DocumentPath = "/uploads/other_service_documents/dummy.pdf",
+                    ContentType = "application/pdf",
+                    FileSizeBytes = 1024,
+                    UploadedBy = 200,
+                    CreatedAt = now
+                }
+            );
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            var detail = await service.GetOtherServiceByIdAsync(200, "50");
+            Assert.NotNull(detail);
+            Assert.Equal(2, detail!.Documents.Count);
+            Assert.Equal(new[] { "Dummy Ticket", "NOC" }, detail.Documents.Select(d => d.DocumentType).ToArray());
+            Assert.Equal("dummy-ticket.pdf", detail.Documents[0].FileName);
+
+            var otherUserDetail = await service.GetOtherServiceByIdAsync(999, "50");
+            Assert.Null(otherUserDetail);
+        }
     }
 }

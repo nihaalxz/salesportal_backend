@@ -48,4 +48,6 @@ public sealed class HeadSummaryStatsResponse
     public int CustomerCount { get; init; }
     public int AgentCount { get; init; }
     public decimal TotalWallet { get; init; }
+    public decimal TotalPositiveWallet { get; init; }
+    public decimal TotalNegativeWallet { get; init; }
 }

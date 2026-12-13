@@ -269,6 +269,7 @@ public sealed class InternalOperationsController : ControllerBase
         long? salesmanId = null,
         [FromQuery] string? sortBy = null,
         [FromQuery] string? sortOrder = null,
+        [FromQuery] string? balanceFilter = null,
         CancellationToken ct = default)
     {
         if (!salesmanId.HasValue && long.TryParse(Request.Query["salesmanId"], out var qsId))
@@ -277,7 +278,7 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         if (page < 1 || pageSize is < 1 or > 5000) return BadRequest("Invalid paging parameters.");
-        var result = await _readService.GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, ct);
+        var result = await _readService.GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, ct);
         return Ok(result);
     }
 

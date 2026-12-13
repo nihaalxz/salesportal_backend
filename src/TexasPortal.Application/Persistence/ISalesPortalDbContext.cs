@@ -22,6 +22,7 @@ public interface ISalesPortalDbContext : IDisposable
     DbSet<VfsApplicant> VfsApplicants { get; }
     DbSet<HolidayPassenger> HolidayPassengers { get; }
     DbSet<OtherServiceApplicant> OtherServiceApplicants { get; }
+    DbSet<OtherServiceDocument> OtherServiceDocuments { get; }
     DbSet<SalesVisaApplication> SalesVisaApplications { get; }
     DbSet<SalesVisaApplicant> SalesVisaApplicants { get; }
     DbSet<VfsAppointment> VfsAppointments { get; }

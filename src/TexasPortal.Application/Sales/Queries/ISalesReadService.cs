@@ -83,6 +83,17 @@ public sealed record OtherServicesListQuery(
     string? SearchTerm = null,
     bool? IsDealClosed = null);
 
+public sealed record AllBookingsListQuery(
+    int Page = 1,
+    int PageSize = 20,
+    string? ServiceType = null,
+    string? PaymentStatus = null,
+    string? ProcessingStatus = null,
+    string? SearchTerm = null,
+    System.DateTime? StartDate = null,
+    System.DateTime? EndDate = null,
+    bool? IsDealClosed = null);
+
 public sealed record DepositsListQuery(
     int Page = 1,
     int PageSize = 10,
@@ -125,6 +136,7 @@ public interface ISalesReadService
     Task<PagedResponse<LeadSummaryResponse>> GetLeadsAsync(long userId, LeadsListQuery query, CancellationToken ct = default);
     Task<LeadDetailResponse?> GetLeadByIdAsync(long userId, long leadId, CancellationToken ct = default);
 
+    Task<PagedResponse<UnifiedBookingSummaryResponse>> GetAllBookingsAsync(long userId, AllBookingsListQuery query, CancellationToken ct = default);
     Task<PagedResponse<FlightBookingSummaryResponse>> GetFlightBookingsAsync(long userId, FlightBookingsListQuery query, CancellationToken ct = default);
     Task<PagedResponse<HotelBookingSummaryResponse>> GetHotelBookingsAsync(long userId, HotelBookingsListQuery query, CancellationToken ct = default);
     Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(long userId, VisaApplicationsListQuery query, CancellationToken ct = default);

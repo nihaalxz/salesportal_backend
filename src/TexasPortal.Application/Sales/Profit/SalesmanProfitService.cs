@@ -663,7 +663,7 @@ public class SalesmanProfitService : ISalesmanProfitService
     {
         return await _db.SalesmanProfitRecords
             .AsNoTracking()
-            .Where(r => r.SalesmanId == salesmanId && r.IsFinal && r.BookingCreatedAt.Year == year && r.BookingCreatedAt.Month == month)
+            .Where(r => r.SalesmanId == salesmanId && r.IsFinal && (r.FinalizedAt ?? r.UpdatedAt).Year == year && (r.FinalizedAt ?? r.UpdatedAt).Month == month)
             .SumAsync(r => (decimal?)r.ProfitAmount, ct) ?? 0m;
     }
 
@@ -682,7 +682,7 @@ public class SalesmanProfitService : ISalesmanProfitService
 
         var totalProfit = approvedRecords.Sum(r => r.ProfitAmount);
         var monthlyProfit = approvedRecords
-            .Where(r => r.BookingCreatedAt.Year == now.Year && r.BookingCreatedAt.Month == now.Month)
+            .Where(r => (r.FinalizedAt ?? r.UpdatedAt).Year == now.Year && (r.FinalizedAt ?? r.UpdatedAt).Month == now.Month)
             .Sum(r => r.ProfitAmount);
 
         var approvedProfit = totalProfit;
@@ -757,14 +757,20 @@ public class SalesmanProfitService : ISalesmanProfitService
         CancellationToken ct = default)
     {
         var q = _db.SalesmanProfitRecords.AsNoTracking().Where(r => r.SalesmanId == salesmanId);
-        if (startDate.HasValue) q = q.Where(r => r.BookingCreatedAt >= startDate.Value);
+        if (startDate.HasValue)
+        {
+            var s = startDate.Value;
+            q = q.Where(r => (r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt) >= s);
+        }
         if (endDate.HasValue)
         {
             var effectiveEnd = NormalizeEndDateInclusive(endDate.Value);
-            q = q.Where(r => r.BookingCreatedAt <= effectiveEnd);
+            q = q.Where(r => (r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt) <= effectiveEnd);
         }
 
-        var records = await q.OrderByDescending(r => r.BookingCreatedAt).ToListAsync(ct);
+        var records = await q
+            .OrderByDescending(r => r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt)
+            .ToListAsync(ct);
         if (records.Count == 0) return Enumerable.Empty<SalesmanProfitItemDto>();
 
         // Preload client/head names for all records
@@ -855,14 +861,20 @@ public class SalesmanProfitService : ISalesmanProfitService
         CancellationToken ct = default)
     {
         var q = _db.SalesmanProfitRecords.AsNoTracking().Where(r => r.SalesmanId == salesmanId);
-        if (startDate.HasValue) q = q.Where(r => r.BookingCreatedAt >= startDate.Value);
+        if (startDate.HasValue)
+        {
+            var s = startDate.Value;
+            q = q.Where(r => (r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt) >= s);
+        }
         if (endDate.HasValue)
         {
             var effectiveEnd = NormalizeEndDateInclusive(endDate.Value);
-            q = q.Where(r => r.BookingCreatedAt <= effectiveEnd);
+            q = q.Where(r => (r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt) <= effectiveEnd);
         }
 
-        return await q.OrderByDescending(r => r.BookingCreatedAt).ToListAsync(ct);
+        return await q
+            .OrderByDescending(r => r.IsFinal ? (r.FinalizedAt ?? r.UpdatedAt) : r.BookingCreatedAt)
+            .ToListAsync(ct);
     }
 
     private static DateTime NormalizeEndDateInclusive(DateTime endDate) =>
@@ -982,6 +994,7 @@ public class SalesmanProfitService : ISalesmanProfitService
                     SupplierCostSource = isRej ? SupplierCostSource.Rejection : SupplierCostSource.Estimated,
                     IsFinal = isRej,
                     BookingCreatedAt = v.CreatedAt ?? DateTime.UtcNow,
+                    FinalizedAt = isRej ? (v.UpdatedAt ?? v.CreatedAt ?? DateTime.UtcNow) : null,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 });

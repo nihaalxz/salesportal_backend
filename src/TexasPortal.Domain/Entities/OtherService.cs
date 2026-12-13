@@ -41,4 +41,5 @@ public class OtherService : ICreatorOwned
     public User Creator { get; set; } = null!;
     public Head? Head { get; set; }
     public System.Collections.Generic.ICollection<OtherServiceApplicant> Applicants { get; set; } = new System.Collections.Generic.List<OtherServiceApplicant>();
+    public System.Collections.Generic.ICollection<OtherServiceDocument> Documents { get; set; } = new System.Collections.Generic.List<OtherServiceDocument>();
 }

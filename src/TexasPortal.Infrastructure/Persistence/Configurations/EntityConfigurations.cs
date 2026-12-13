@@ -1157,3 +1157,29 @@ public class OtherServiceApplicantConfiguration : IEntityTypeConfiguration<Other
             .OnDelete(DeleteBehavior.Cascade);
     }
 }
+
+public class OtherServiceDocumentConfiguration : IEntityTypeConfiguration<OtherServiceDocument>
+{
+    public void Configure(EntityTypeBuilder<OtherServiceDocument> builder)
+    {
+        builder.ToTable("other_service_documents");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.OtherServiceId).HasColumnName("other_service_id");
+        builder.Property(x => x.DocumentType).HasColumnName("document_type").HasMaxLength(100).IsRequired();
+        builder.Property(x => x.FileName).HasColumnName("file_name").HasMaxLength(255).IsRequired();
+        builder.Property(x => x.DocumentPath).HasColumnName("document_path").HasMaxLength(500).IsRequired();
+        builder.Property(x => x.ContentType).HasColumnName("content_type").HasMaxLength(120);
+        builder.Property(x => x.FileSizeBytes).HasColumnName("file_size_bytes");
+        builder.Property(x => x.UploadedBy).HasColumnName("uploaded_by");
+        builder.Property(x => x.CreatedAt).HasColumnName("created_at");
+        builder.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+
+        builder.HasIndex(x => x.OtherServiceId);
+
+        builder.HasOne(x => x.OtherService)
+            .WithMany(b => b.Documents)
+            .HasForeignKey(x => x.OtherServiceId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
