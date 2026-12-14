@@ -669,10 +669,19 @@ public class LeadConfiguration : IEntityTypeConfiguration<Lead>
         builder.Property(x => x.Name).HasColumnName("name").HasMaxLength(255);
         builder.Property(x => x.CountryCode).HasColumnName("country_code").HasMaxLength(255);
         builder.Property(x => x.MobileNo).HasColumnName("mobile_no").HasMaxLength(255);
+        builder.Property(x => x.Email).HasColumnName("email").HasMaxLength(255);
         builder.Property(x => x.Services).HasColumnName("services");
         builder.Property(x => x.LeadSource).HasColumnName("lead_source").HasMaxLength(255);
         builder.Property(x => x.Description).HasColumnName("description");
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(255);
+        builder.Property(x => x.Priority).HasColumnName("priority").HasMaxLength(20).HasDefaultValue("Warm");
+        builder.Property(x => x.EstimatedValue).HasColumnName("estimated_value").HasPrecision(15, 3);
+        builder.Property(x => x.LostReason).HasColumnName("lost_reason").HasMaxLength(500);
+        builder.Property(x => x.NextActionNote).HasColumnName("next_action_note").HasMaxLength(500);
+        builder.Property(x => x.LastFollowedUpAt).HasColumnName("last_followed_up_at");
+        builder.Property(x => x.FollowUpCount).HasColumnName("follow_up_count").HasDefaultValue(0);
+        builder.Property(x => x.ConvertedHeadId).HasColumnName("converted_head_id");
+        builder.Property(x => x.ConvertedAt).HasColumnName("converted_at");
         builder.Property(x => x.ReminderDate).HasColumnName("reminder_date");
         builder.Property(x => x.ReminderActive).HasColumnName("reminder_active");
         builder.Property(x => x.DeletedAt).HasColumnName("deleted_at");
@@ -683,6 +692,41 @@ public class LeadConfiguration : IEntityTypeConfiguration<Lead>
             .WithMany()
             .HasForeignKey(x => x.CreatedBy)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(x => x.ConvertedHead)
+            .WithMany()
+            .HasForeignKey(x => x.ConvertedHeadId)
+            .OnDelete(DeleteBehavior.NoAction);
+    }
+}
+
+public class LeadActivityConfiguration : IEntityTypeConfiguration<LeadActivity>
+{
+    public void Configure(EntityTypeBuilder<LeadActivity> builder)
+    {
+        builder.ToTable("lead_activities");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id");
+        builder.Property(x => x.LeadId).HasColumnName("lead_id");
+        builder.Property(x => x.CreatedBy).HasColumnName("created_by");
+        builder.Property(x => x.ActivityType).HasColumnName("activity_type").HasMaxLength(40).IsRequired();
+        builder.Property(x => x.Outcome).HasColumnName("outcome").HasMaxLength(80);
+        builder.Property(x => x.Note).HasColumnName("note").HasMaxLength(1500);
+        builder.Property(x => x.NextReminderDate).HasColumnName("next_reminder_date");
+        builder.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        builder.HasIndex(x => new { x.LeadId, x.CreatedAt })
+            .HasDatabaseName("IX_lead_activities_lead_id_created_at");
+
+        builder.HasOne(x => x.Lead)
+            .WithMany(l => l.Activities)
+            .HasForeignKey(x => x.LeadId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(x => x.Creator)
+            .WithMany()
+            .HasForeignKey(x => x.CreatedBy)
+            .OnDelete(DeleteBehavior.NoAction);
     }
 }
 

@@ -1709,6 +1709,14 @@ namespace TexasPortal.Infrastructure.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<DateTime?>("ConvertedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("converted_at");
+
+                    b.Property<long?>("ConvertedHeadId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("converted_head_id");
+
                     b.Property<string>("CountryCode")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -1731,10 +1739,35 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("nvarchar(max)")
                         .HasColumnName("description");
 
+                    b.Property<string>("Email")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)")
+                        .HasColumnName("email");
+
+                    b.Property<decimal?>("EstimatedValue")
+                        .HasPrecision(15, 3)
+                        .HasColumnType("decimal(15,3)")
+                        .HasColumnName("estimated_value");
+
+                    b.Property<int>("FollowUpCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0)
+                        .HasColumnName("follow_up_count");
+
+                    b.Property<DateTime?>("LastFollowedUpAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("last_followed_up_at");
+
                     b.Property<string>("LeadSource")
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)")
                         .HasColumnName("lead_source");
+
+                    b.Property<string>("LostReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("lost_reason");
 
                     b.Property<string>("MobileNo")
                         .IsRequired()
@@ -1747,6 +1780,19 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)")
                         .HasColumnName("name");
+
+                    b.Property<string>("NextActionNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("next_action_note");
+
+                    b.Property<string>("Priority")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Warm")
+                        .HasColumnName("priority");
 
                     b.Property<bool>("ReminderActive")
                         .HasColumnType("bit")
@@ -1772,9 +1818,62 @@ namespace TexasPortal.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ConvertedHeadId");
+
                     b.HasIndex("CreatedBy");
 
                     b.ToTable("leads", (string)null);
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.LeadActivity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ActivityType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("activity_type");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("created_at");
+
+                    b.Property<long>("CreatedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("created_by");
+
+                    b.Property<long>("LeadId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lead_id");
+
+                    b.Property<DateTime?>("NextReminderDate")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("next_reminder_date");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1500)
+                        .HasColumnType("nvarchar(1500)")
+                        .HasColumnName("note");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(80)
+                        .HasColumnType("nvarchar(80)")
+                        .HasColumnName("outcome");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("LeadId", "CreatedAt")
+                        .HasDatabaseName("IX_lead_activities_lead_id_created_at");
+
+                    b.ToTable("lead_activities", (string)null);
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.Notification", b =>
@@ -4178,13 +4277,39 @@ namespace TexasPortal.Infrastructure.Migrations
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.Lead", b =>
                 {
+                    b.HasOne("TexasPortal.Domain.Entities.Head", "ConvertedHead")
+                        .WithMany()
+                        .HasForeignKey("ConvertedHeadId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("TexasPortal.Domain.Entities.User", "Creator")
                         .WithMany()
                         .HasForeignKey("CreatedBy")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.Navigation("ConvertedHead");
+
                     b.Navigation("Creator");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.LeadActivity", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.User", "Creator")
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("TexasPortal.Domain.Entities.Lead", "Lead")
+                        .WithMany("Activities")
+                        .HasForeignKey("LeadId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Creator");
+
+                    b.Navigation("Lead");
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.OtherService", b =>
@@ -4516,6 +4641,11 @@ namespace TexasPortal.Infrastructure.Migrations
             modelBuilder.Entity("TexasPortal.Domain.Entities.HotelBooking", b =>
                 {
                     b.Navigation("Guests");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.Lead", b =>
+                {
+                    b.Navigation("Activities");
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.OtherService", b =>

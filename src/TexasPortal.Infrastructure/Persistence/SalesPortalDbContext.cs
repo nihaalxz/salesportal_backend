@@ -36,6 +36,7 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     public DbSet<Deposit> DepositsDbSet { get; set; } = null!;
     public DbSet<StaffMonthlyRecord> StaffMonthlyRecordsDbSet { get; set; } = null!;
     public DbSet<Lead> LeadsDbSet { get; set; } = null!;
+    public DbSet<LeadActivity> LeadActivitiesDbSet { get; set; } = null!;
     public DbSet<Dispute> DisputesDbSet { get; set; } = null!;
     public DbSet<SalesVisaGovtFee> SalesVisaGovtFeesDbSet { get; set; } = null!;
     public DbSet<VfsAppointmentGovtFee> VfsAppointmentGovtFeesDbSet { get; set; } = null!;
@@ -69,6 +70,7 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     DbSet<Deposit> ISalesPortalDbContext.Deposits => DepositsDbSet;
     DbSet<StaffMonthlyRecord> ISalesPortalDbContext.StaffMonthlyRecords => StaffMonthlyRecordsDbSet;
     DbSet<Lead> ISalesPortalDbContext.Leads => LeadsDbSet;
+    DbSet<LeadActivity> ISalesPortalDbContext.LeadActivities => LeadActivitiesDbSet;
     DbSet<Dispute> ISalesPortalDbContext.Disputes => DisputesDbSet;
     DbSet<SalesVisaGovtFee> ISalesPortalDbContext.SalesVisaGovtFees => SalesVisaGovtFeesDbSet;
     DbSet<VfsAppointmentGovtFee> ISalesPortalDbContext.VfsAppointmentGovtFees => VfsAppointmentGovtFeesDbSet;

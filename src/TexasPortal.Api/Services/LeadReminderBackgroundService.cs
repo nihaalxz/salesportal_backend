@@ -60,7 +60,14 @@ public sealed class LeadReminderBackgroundService : BackgroundService
 
         var now = DateTime.UtcNow;
         var dueLeads = await db.Leads
-            .Where(l => l.ReminderActive && l.ReminderDate != null && l.ReminderDate <= now && l.DeletedAt == null)
+            .Where(l =>
+                l.ReminderActive &&
+                l.ReminderDate != null &&
+                l.ReminderDate <= now &&
+                l.DeletedAt == null &&
+                l.Status != "Completed" &&
+                l.Status != "Converted" &&
+                l.Status != "Lost")
             .ToListAsync(ct);
 
         if (dueLeads.Count == 0)

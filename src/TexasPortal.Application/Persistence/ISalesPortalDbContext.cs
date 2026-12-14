@@ -33,6 +33,7 @@ public interface ISalesPortalDbContext : IDisposable
     DbSet<Deposit> Deposits { get; }
     DbSet<StaffMonthlyRecord> StaffMonthlyRecords { get; }
     DbSet<Lead> Leads { get; }
+    DbSet<LeadActivity> LeadActivities { get; }
     DbSet<Dispute> Disputes { get; }
     DbSet<SalesVisaGovtFee> SalesVisaGovtFees { get; }
     DbSet<VfsAppointmentGovtFee> VfsAppointmentGovtFees { get; }

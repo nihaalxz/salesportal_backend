@@ -649,12 +649,50 @@ public sealed class SalesReadService : ISalesReadService
             var tokens = term.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             foreach (var tok in tokens)
             {
-                q = q.Where(l => l.Name.ToLower().Contains(tok) || l.MobileNo.Contains(tok));
+                q = q.Where(l =>
+                    l.Name.ToLower().Contains(tok) ||
+                    l.MobileNo.Contains(tok) ||
+                    (l.Email != null && l.Email.ToLower().Contains(tok)) ||
+                    (l.Description != null && l.Description.ToLower().Contains(tok)));
             }
         }
 
         if (!string.IsNullOrWhiteSpace(query.Status))
             q = q.Where(l => l.Status == query.Status);
+
+        if (!string.IsNullOrWhiteSpace(query.Priority))
+            q = q.Where(l => l.Priority == query.Priority);
+
+        if (!string.IsNullOrWhiteSpace(query.LeadSource))
+            q = q.Where(l => l.LeadSource == query.LeadSource);
+
+        if (!string.IsNullOrWhiteSpace(query.ReminderFilter))
+        {
+            var todayStart = DateTime.UtcNow.Date;
+            var todayEnd = todayStart.AddDays(1).AddTicks(-1);
+            var rf = query.ReminderFilter.Trim().ToLowerInvariant();
+
+            q = rf switch
+            {
+                "overdue" => q.Where(l =>
+                    l.ReminderDate != null &&
+                    l.ReminderDate < todayStart &&
+                    l.Status != "Completed" && l.Status != "Converted" && l.Status != "Lost"),
+                "due_today" => q.Where(l =>
+                    l.ReminderDate != null &&
+                    l.ReminderDate >= todayStart && l.ReminderDate <= todayEnd &&
+                    l.Status != "Completed" && l.Status != "Converted" && l.Status != "Lost"),
+                "due_or_overdue" => q.Where(l =>
+                    l.ReminderDate != null &&
+                    l.ReminderDate <= todayEnd &&
+                    l.Status != "Completed" && l.Status != "Converted" && l.Status != "Lost"),
+                "upcoming" => q.Where(l =>
+                    l.ReminderDate != null &&
+                    l.ReminderDate > todayEnd &&
+                    l.Status != "Completed" && l.Status != "Converted" && l.Status != "Lost"),
+                _ => q
+            };
+        }
 
         q = (query.SortBy.ToLower(), query.SortOrder.ToLower()) switch
         {
@@ -662,6 +700,12 @@ public sealed class SalesReadService : ISalesReadService
             ("name", _) => q.OrderByDescending(l => l.Name),
             ("status", "asc") => q.OrderBy(l => l.Status),
             ("status", _) => q.OrderByDescending(l => l.Status),
+            ("reminderdate", "asc") => q.OrderBy(l => l.ReminderDate ?? DateTime.MaxValue),
+            ("reminderdate", _) => q.OrderByDescending(l => l.ReminderDate ?? DateTime.MinValue),
+            ("lastfollowedupat", "asc") => q.OrderBy(l => l.LastFollowedUpAt ?? DateTime.MinValue),
+            ("lastfollowedupat", _) => q.OrderByDescending(l => l.LastFollowedUpAt ?? DateTime.MinValue),
+            ("estimatedvalue", "asc") => q.OrderBy(l => l.EstimatedValue ?? 0m),
+            ("estimatedvalue", _) => q.OrderByDescending(l => l.EstimatedValue ?? 0m),
             ("createdat", "asc") => q.OrderBy(l => l.CreatedAt),
             _ => q.OrderByDescending(l => l.CreatedAt)
         };
@@ -676,12 +720,22 @@ public sealed class SalesReadService : ISalesReadService
                 Name = l.Name,
                 CountryCode = l.CountryCode,
                 MobileNo = l.MobileNo,
+                Email = l.Email,
                 Services = l.Services,
+                Description = l.Description,
                 LeadSource = l.LeadSource,
                 Status = l.Status,
+                Priority = l.Priority,
+                EstimatedValue = l.EstimatedValue,
+                NextActionNote = l.NextActionNote,
+                LastFollowedUpAt = l.LastFollowedUpAt,
+                FollowUpCount = l.FollowUpCount,
+                ConvertedHeadId = l.ConvertedHeadId,
+                ConvertedAt = l.ConvertedAt,
                 ReminderActive = l.ReminderActive,
                 ReminderDate = l.ReminderDate,
-                CreatedAt = l.CreatedAt
+                CreatedAt = l.CreatedAt,
+                CreatedById = l.CreatedBy
             })
             .ToListAsync(ct);
 
@@ -699,13 +753,38 @@ public sealed class SalesReadService : ISalesReadService
                 Name = l.Name,
                 CountryCode = l.CountryCode,
                 MobileNo = l.MobileNo,
+                Email = l.Email,
                 Services = l.Services,
                 LeadSource = l.LeadSource,
                 Description = l.Description,
+                LostReason = l.LostReason,
                 Status = l.Status,
+                Priority = l.Priority,
+                EstimatedValue = l.EstimatedValue,
+                NextActionNote = l.NextActionNote,
+                LastFollowedUpAt = l.LastFollowedUpAt,
+                FollowUpCount = l.FollowUpCount,
+                ConvertedHeadId = l.ConvertedHeadId,
+                ConvertedAt = l.ConvertedAt,
                 ReminderActive = l.ReminderActive,
                 ReminderDate = l.ReminderDate,
-                CreatedAt = l.CreatedAt
+                CreatedAt = l.CreatedAt,
+                CreatedById = l.CreatedBy,
+                Activities = l.Activities
+                    .OrderByDescending(a => a.CreatedAt)
+                    .Select(a => new LeadActivityResponse
+                    {
+                        Id = a.Id,
+                        LeadId = a.LeadId,
+                        ActivityType = a.ActivityType,
+                        Outcome = a.Outcome,
+                        Note = a.Note,
+                        NextReminderDate = a.NextReminderDate,
+                        CreatedAt = a.CreatedAt,
+                        CreatedById = a.CreatedBy,
+                        CreatedByName = a.Creator != null ? a.Creator.Name : null
+                    })
+                    .ToList()
             })
             .FirstOrDefaultAsync(ct);
     }
@@ -2941,6 +3020,9 @@ public sealed class SalesReadService : ISalesReadService
             : query.SearchTerm.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var startUtc = query.StartDate?.Date;
         var endUtc = query.EndDate?.Date.AddDays(1).AddTicks(-1);
+        var clientTypeFilter = string.IsNullOrWhiteSpace(query.ClientType) ? null : query.ClientType.Trim().ToLower();
+        var headIdFilter = query.HeadId;
+        var agentIdFilter = query.AgentId;
 
         var totalCount = 0;
         var candidates = new List<(string ServiceType, long Id, DateTime? CreatedAt)>();
@@ -2953,6 +3035,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             flightQuery = _db.FlightBookings.AsNoTracking().Where(x => x.UserId == userId);
             if (query.IsDealClosed.HasValue) flightQuery = flightQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") flightQuery = flightQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") flightQuery = flightQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) flightQuery = flightQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) flightQuery = flightQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -2986,6 +3072,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             hotelQuery = _db.HotelBookings.AsNoTracking().Where(x => x.UserId == userId);
             if (query.IsDealClosed.HasValue) hotelQuery = hotelQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") hotelQuery = hotelQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") hotelQuery = hotelQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) hotelQuery = hotelQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) hotelQuery = hotelQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -3031,6 +3121,10 @@ public sealed class SalesReadService : ISalesReadService
 
             var visaQuery = _db.SalesVisaApplications.AsNoTracking().Where(x => x.UserId == userId);
             if (query.IsDealClosed.HasValue) visaQuery = visaQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") visaQuery = visaQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") visaQuery = visaQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) visaQuery = visaQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) visaQuery = visaQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -3070,6 +3164,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             var vfsQuery = _db.VfsAppointments.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
             if (query.IsDealClosed.HasValue) vfsQuery = vfsQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") vfsQuery = vfsQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") vfsQuery = vfsQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) vfsQuery = vfsQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) vfsQuery = vfsQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -3100,6 +3198,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             var holidayQuery = _db.HolidayPackages.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
             if (query.IsDealClosed.HasValue) holidayQuery = holidayQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") holidayQuery = holidayQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") holidayQuery = holidayQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) holidayQuery = holidayQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) holidayQuery = holidayQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -3129,6 +3231,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             var transportQuery = _db.Transportations.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
             if (query.IsDealClosed.HasValue) transportQuery = transportQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") transportQuery = transportQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") transportQuery = transportQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) transportQuery = transportQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) transportQuery = transportQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt >= startUtc.Value);
@@ -3159,6 +3265,10 @@ public sealed class SalesReadService : ISalesReadService
         {
             var otherQuery = _db.OtherServices.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
             if (query.IsDealClosed.HasValue) otherQuery = otherQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+            if (headIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.HeadId == headIdFilter.Value);
+            if (agentIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.AgentId == agentIdFilter.Value);
+            if (clientTypeFilter == "customer") otherQuery = otherQuery.Where(x => x.HeadId != null);
+            else if (clientTypeFilter == "agent") otherQuery = otherQuery.Where(x => x.AgentId != null);
             if (paymentFilter != null) otherQuery = otherQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
             if (processingFilter != null) otherQuery = otherQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
             if (startUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt >= startUtc.Value);

@@ -85,6 +85,8 @@ public sealed class BookingsController : ControllerBase
         [FromQuery] string? searchTerm = null, [FromQuery] string? search = null,
         [FromQuery] System.DateTime? startDate = null, [FromQuery] System.DateTime? endDate = null,
         [FromQuery] bool? isDealClosed = null, [FromQuery] string? dealStatus = null,
+        [FromQuery] long? headId = null, [FromQuery] long? agentId = null,
+        [FromQuery] string? clientType = null,
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
@@ -98,7 +100,7 @@ public sealed class BookingsController : ControllerBase
             else if (dealStatus.Equals("deal_closed", System.StringComparison.OrdinalIgnoreCase) || dealStatus.Equals("closed", System.StringComparison.OrdinalIgnoreCase)) effectiveDealClosed = true;
         }
 
-        var query = new AllBookingsListQuery(page, pageSize, serviceType, paymentStatus, processingStatus, term, startDate, endDate, effectiveDealClosed);
+        var query = new AllBookingsListQuery(page, pageSize, serviceType, paymentStatus, processingStatus, term, startDate, endDate, effectiveDealClosed, headId, agentId, clientType);
         var result = await _salesReadService.GetAllBookingsAsync(userId, query, ct);
         return Ok(result);
     }

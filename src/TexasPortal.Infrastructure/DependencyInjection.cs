@@ -102,6 +102,7 @@ public static class DependencyInjection
         services.AddScoped<CreateLeadHandler>();
         services.AddScoped<UpdateLeadHandler>();
         services.AddScoped<ArchiveLeadHandler>();
+        services.AddScoped<TexasPortal.Application.Sales.Leads.LeadCrmService>();
         services.AddScoped<CreateReceiptHandler>();
         services.AddScoped<UpdateReceiptStatusHandler>();
         services.AddScoped<ResolveDisputeHandler>();

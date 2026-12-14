@@ -25,7 +25,10 @@ public sealed record LeadsListQuery(
     string? SearchTerm = null,
     string? Status = null,
     string SortBy = "createdAt",
-    string SortOrder = "desc");
+    string SortOrder = "desc",
+    string? Priority = null,
+    string? LeadSource = null,
+    string? ReminderFilter = null);
 
 public sealed record FlightBookingsListQuery(
     int Page = 1,
@@ -92,7 +95,10 @@ public sealed record AllBookingsListQuery(
     string? SearchTerm = null,
     System.DateTime? StartDate = null,
     System.DateTime? EndDate = null,
-    bool? IsDealClosed = null);
+    bool? IsDealClosed = null,
+    long? HeadId = null,
+    long? AgentId = null,
+    string? ClientType = null);
 
 public sealed record DepositsListQuery(
     int Page = 1,
