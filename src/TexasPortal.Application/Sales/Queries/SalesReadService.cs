@@ -265,37 +265,124 @@ public sealed class SalesReadService : ISalesReadService
     }
 
     // ─── Heads ───────────────────────────────────────────────────────────────
+    private IQueryable<TexasPortal.Domain.Entities.Head> BuildCustomerHeadsQuery(
+        long userId,
+        string? searchTerm,
+        string? countryCode,
+        DateTime? startDate = null,
+        DateTime? endDate = null)
+    {
+        var q = _db.Heads
+            .AsNoTracking()
+            .Where(h => h.CreatedBy == userId && h.DeletedAt == null);
+
+        if (!string.IsNullOrWhiteSpace(searchTerm))
+        {
+            var term = searchTerm.Trim().ToLower();
+            var tokens = term.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var tok in tokens)
+            {
+                q = q.Where(h =>
+                    (h.FirstName != null && h.FirstName.ToLower().Contains(tok)) ||
+                    (h.LastName != null && h.LastName.ToLower().Contains(tok)) ||
+                    ((h.FirstName != null ? h.FirstName : "") + " " + (h.LastName != null ? h.LastName : "")).ToLower().Contains(tok) ||
+                    (h.Nationality != null && h.Nationality.ToLower().Contains(tok)) ||
+                    h.Email.ToLower().Contains(tok) ||
+                    h.MobileNo.Contains(tok));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(countryCode))
+        {
+            var code = countryCode.Trim();
+            var codeWithoutPlus = code.TrimStart('+');
+            q = q.Where(h => h.MobileNo.StartsWith(code) || h.MobileNo.StartsWith(codeWithoutPlus));
+        }
+
+        if (startDate.HasValue)
+        {
+            var startUtc = DateTime.SpecifyKind(startDate.Value.Date, DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt >= startUtc);
+        }
+
+        if (endDate.HasValue)
+        {
+            var endUtc = DateTime.SpecifyKind(endDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt <= endUtc);
+        }
+
+        return q;
+    }
+
+    public async Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(
+        long userId,
+        string? searchTerm = null,
+        string? type = null,
+        string? countryCode = null,
+        DateTime? startDate = null,
+        DateTime? endDate = null,
+        CancellationToken ct = default)
+    {
+        var normalizedType = string.IsNullOrWhiteSpace(type) ? "all" : type.Trim().ToLowerInvariant();
+        var includeCustomers = normalizedType is "all" or "customer";
+        var includeAgents = normalizedType is "all" or "agent";
+        var hasDateFilter = startDate.HasValue || endDate.HasValue;
+
+        List<(string Type, decimal Wallet)> customerRows = new();
+        if (includeCustomers)
+        {
+            customerRows = (await BuildCustomerHeadsQuery(userId, searchTerm, countryCode, startDate, endDate)
+                .Select(h => new { h.Type, h.Wallet })
+                .ToListAsync(ct))
+                .Select(h => (h.Type, h.Wallet))
+                .ToList();
+        }
+
+        List<decimal> agentWallets = new();
+        if (includeAgents && !hasDateFilter)
+        {
+            try
+            {
+                var apiAgents = await _agentsApiClient.GetAgentsAsync(userId, searchTerm, 1000, ct);
+                if (!string.IsNullOrWhiteSpace(countryCode))
+                {
+                    var code = countryCode.Trim();
+                    var codeWithoutPlus = code.TrimStart('+');
+                    apiAgents = apiAgents
+                        .Where(a => !string.IsNullOrEmpty(a.MobileNo) && (a.MobileNo.StartsWith(code) || a.MobileNo.StartsWith(codeWithoutPlus)))
+                        .ToList();
+                }
+                agentWallets = apiAgents.Select(a => a.Wallet).ToList();
+            }
+            catch
+            {
+                // Master accounts API offline fallback
+            }
+        }
+
+        var allWallets = customerRows.Select(c => c.Wallet).Concat(agentWallets).ToList();
+        var totalPositive = allWallets.Where(w => w > 0m).Sum();
+        var totalNegative = allWallets.Where(w => w < 0m).Sum();
+
+        return new HeadSummaryStatsResponse
+        {
+            TotalCount = allWallets.Count,
+            CustomerCount = customerRows.Count,
+            AgentCount = agentWallets.Count,
+            TotalWallet = totalPositive + totalNegative,
+            TotalPositiveWallet = totalPositive,
+            TotalNegativeWallet = totalNegative
+        };
+    }
+
     public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(long userId, HeadsListQuery query, CancellationToken ct = default)
     {
+        var hasDateFilter = query.StartDate.HasValue || query.EndDate.HasValue;
+
         // 1. Dedicated fast path for "customer" tab: direct SQL sorting & pagination
         if (string.Equals(query.Type, "customer", StringComparison.OrdinalIgnoreCase))
         {
-            var q = _db.Heads
-                .AsNoTracking()
-                .Where(h => h.CreatedBy == userId && h.DeletedAt == null);
-
-            if (!string.IsNullOrWhiteSpace(query.SearchTerm))
-            {
-                var term = query.SearchTerm.Trim().ToLower();
-                var tokens = term.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                foreach (var tok in tokens)
-                {
-                    q = q.Where(h =>
-                        (h.FirstName != null && h.FirstName.ToLower().Contains(tok)) ||
-                        (h.LastName != null && h.LastName.ToLower().Contains(tok)) ||
-                        ((h.FirstName != null ? h.FirstName : "") + " " + (h.LastName != null ? h.LastName : "")).ToLower().Contains(tok) ||
-                        (h.Nationality != null && h.Nationality.ToLower().Contains(tok)) ||
-                        h.Email.ToLower().Contains(tok) ||
-                        h.MobileNo.Contains(tok));
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(query.CountryCode))
-            {
-                var code = query.CountryCode.Trim();
-                var codeWithoutPlus = code.TrimStart('+');
-                q = q.Where(h => h.MobileNo.StartsWith(code) || h.MobileNo.StartsWith(codeWithoutPlus));
-            }
+            var q = BuildCustomerHeadsQuery(userId, query.SearchTerm, query.CountryCode, query.StartDate, query.EndDate);
 
             var totalCount = await q.CountAsync(ct);
 
@@ -335,6 +422,11 @@ public sealed class SalesReadService : ISalesReadService
         // 2. Dedicated fast path for "agent" tab
         if (string.Equals(query.Type, "agent", StringComparison.OrdinalIgnoreCase))
         {
+            if (hasDateFilter)
+            {
+                return PagedResponse<HeadSummaryResponse>.Create(new List<HeadSummaryResponse>(), 0, query.Page, query.PageSize);
+            }
+
             var apiAgents = await _agentsApiClient.GetAgentsAsync(userId, query.SearchTerm, 1000, ct);
             var agentsMapped = apiAgents.Select(a => new HeadSummaryResponse
             {
@@ -371,25 +463,7 @@ public sealed class SalesReadService : ISalesReadService
         }
 
         // 3. Combined "All" tab: query customers and agents
-        var dbHeadsQuery = _db.Heads
-            .AsNoTracking()
-            .Where(h => h.CreatedBy == userId && h.DeletedAt == null);
-
-        if (!string.IsNullOrWhiteSpace(query.SearchTerm))
-        {
-            var term = query.SearchTerm.Trim().ToLower();
-            var tokens = term.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            foreach (var tok in tokens)
-            {
-                dbHeadsQuery = dbHeadsQuery.Where(h =>
-                    (h.FirstName != null && h.FirstName.ToLower().Contains(tok)) ||
-                    (h.LastName != null && h.LastName.ToLower().Contains(tok)) ||
-                    ((h.FirstName != null ? h.FirstName : "") + " " + (h.LastName != null ? h.LastName : "")).ToLower().Contains(tok) ||
-                    (h.Nationality != null && h.Nationality.ToLower().Contains(tok)) ||
-                    h.Email.ToLower().Contains(tok) ||
-                    h.MobileNo.Contains(tok));
-            }
-        }
+        var dbHeadsQuery = BuildCustomerHeadsQuery(userId, query.SearchTerm, query.CountryCode, query.StartDate, query.EndDate);
 
         var dbHeads = await dbHeadsQuery
             .Select(h => new HeadSummaryResponse
@@ -407,20 +481,24 @@ public sealed class SalesReadService : ISalesReadService
             })
             .ToListAsync(ct);
 
-        var apiAgentsAll = await _agentsApiClient.GetAgentsAsync(userId, query.SearchTerm, 1000, ct);
-        var agentsAllMapped = apiAgentsAll.Select(a => new HeadSummaryResponse
+        var agentsAllMapped = Enumerable.Empty<HeadSummaryResponse>();
+        if (!hasDateFilter)
         {
-            Id = a.Id,
-            FirstName = a.FirstName,
-            LastName = a.LastName,
-            Email = a.Email,
-            MobileNo = a.MobileNo,
-            Nationality = "Bahraini",
-            Type = "agent",
-            Status = "active",
-            Wallet = a.Wallet,
-            CreatedAt = null
-        });
+            var apiAgentsAll = await _agentsApiClient.GetAgentsAsync(userId, query.SearchTerm, 1000, ct);
+            agentsAllMapped = apiAgentsAll.Select(a => new HeadSummaryResponse
+            {
+                Id = a.Id,
+                FirstName = a.FirstName,
+                LastName = a.LastName,
+                Email = a.Email,
+                MobileNo = a.MobileNo,
+                Nationality = "Bahraini",
+                Type = "agent",
+                Status = "active",
+                Wallet = a.Wallet,
+                CreatedAt = null
+            });
+        }
 
         var allItems = dbHeads.Concat(agentsAllMapped).ToList();
 
@@ -836,6 +914,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 x.Id,
                 x.DocumentNumber,
+                x.HeadId,
+                x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 x.FromLocation,
                 x.ToLocation,
@@ -858,6 +938,8 @@ public sealed class SalesReadService : ISalesReadService
         {
             Id = x.Id,
             DocumentNumber = x.DocumentNumber,
+            HeadId = x.HeadId,
+            AgentId = x.AgentId,
             HeadName = x.HeadName,
             FromLocation = x.FromLocation,
             ToLocation = x.ToLocation,
@@ -921,6 +1003,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 GuestName = x.GuestName,
                 HotelName = x.HotelName,
@@ -1017,6 +1101,8 @@ public sealed class SalesReadService : ISalesReadService
                 x.Id,
                 x.DocumentNumber,
                 x.CountryId,
+                x.HeadId,
+                x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 x.VisaPackName,
                 x.ClientType,
@@ -1041,6 +1127,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.HeadName,
                 VisaPackName = x.VisaPackName,
                 CountryName = countryName,
@@ -1126,6 +1214,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 Name = x.Name,
                 Country = x.Country,
@@ -1207,6 +1297,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 PassengerName = x.PassengerName,
                 Country = x.Country,
@@ -1287,6 +1379,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 Name = x.Name,
                 Pickup = x.Pickup,
@@ -1350,6 +1444,8 @@ public sealed class SalesReadService : ISalesReadService
             {
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
+                HeadId = x.HeadId,
+                AgentId = x.AgentId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
                 ServiceName = x.ServiceName,
                 Name = x.Name,

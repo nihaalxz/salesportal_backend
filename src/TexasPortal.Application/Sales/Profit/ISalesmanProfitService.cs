@@ -42,7 +42,10 @@ public record SalesmanProfitItemDto(
     decimal? AccountsApprovedTotal,
     bool IsFinal,
     DateTime BookingCreatedAt,
-    DateTime? FinalizedAt
+    DateTime? FinalizedAt,
+    long? HeadId = null,
+    long? AgentId = null,
+    string? HeadName = null
 );
 
 public record SalesmanServiceProfitSummary(

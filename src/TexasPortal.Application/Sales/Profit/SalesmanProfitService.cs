@@ -773,7 +773,7 @@ public class SalesmanProfitService : ISalesmanProfitService
             .ToListAsync(ct);
         if (records.Count == 0) return Enumerable.Empty<SalesmanProfitItemDto>();
 
-        // Preload client/head names for all records
+        // Preload client/head names and IDs for all records
         var flightIds = records.Where(r => r.BookingType == "Flight").Select(r => r.BookingId).ToList();
         var hotelIds = records.Where(r => r.BookingType == "Hotel").Select(r => r.BookingId).ToList();
         var visaIds = records.Where(r => r.BookingType == "Visa").Select(r => r.BookingId).ToList();
@@ -782,57 +782,168 @@ public class SalesmanProfitService : ISalesmanProfitService
         var transportIds = records.Where(r => r.BookingType == "Transport").Select(r => r.BookingId).ToList();
         var otherIds = records.Where(r => r.BookingType == "Other").Select(r => r.BookingId).ToList();
 
-        var flightNames = await _db.FlightBookings.AsNoTracking().Include(f => f.Passengers).Include(f => f.Head)
+        var flightMeta = await _db.FlightBookings.AsNoTracking()
             .Where(f => flightIds.Contains(f.Id))
-            .ToDictionaryAsync(f => f.Id, f => f.Head != null ? $"{f.Head.FirstName} {f.Head.LastName}".Trim() : (f.Passengers != null && f.Passengers.Count > 0 ? f.Passengers.First().PassengerName : f.FromLocation + " → " + f.ToLocation), ct);
+            .Select(f => new
+            {
+                f.Id,
+                f.HeadId,
+                f.AgentId,
+                HeadName = f.Head != null ? (f.Head.FirstName + " " + f.Head.LastName).Trim() : f.Agent,
+                FallbackName = f.Passengers.Select(p => p.PassengerName).FirstOrDefault() ?? (f.FromLocation + " → " + f.ToLocation)
+            })
+            .ToDictionaryAsync(f => f.Id, ct);
 
-        var hotelNames = await _db.HotelBookings.AsNoTracking().Include(h => h.Head)
+        var hotelMeta = await _db.HotelBookings.AsNoTracking()
             .Where(h => hotelIds.Contains(h.Id))
-            .ToDictionaryAsync(h => h.Id, h => h.Head != null ? $"{h.Head.FirstName} {h.Head.LastName}".Trim() : h.GuestName, ct);
+            .Select(h => new
+            {
+                h.Id,
+                h.HeadId,
+                h.AgentId,
+                HeadName = h.Head != null ? (h.Head.FirstName + " " + h.Head.LastName).Trim() : h.Agent,
+                FallbackName = h.GuestName
+            })
+            .ToDictionaryAsync(h => h.Id, ct);
 
-        var visaNames = await _db.SalesVisaApplications.AsNoTracking().Include(v => v.Head).Include(v => v.Applicants)
+        var visaMeta = await _db.SalesVisaApplications.AsNoTracking()
             .Where(v => visaIds.Contains(v.Id))
-            .ToDictionaryAsync(v => v.Id, v => v.Head != null ? $"{v.Head.FirstName} {v.Head.LastName}".Trim() : (v.Applicants != null && v.Applicants.Count > 0 ? $"{v.Applicants.First().FName} {v.Applicants.First().LName}".Trim() : (v.DocumentNumber ?? "Visa Applicant")), ct);
+            .Select(v => new
+            {
+                v.Id,
+                v.HeadId,
+                v.AgentId,
+                HeadName = v.Head != null ? (v.Head.FirstName + " " + v.Head.LastName).Trim() : v.Agent,
+                FallbackName = v.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).FirstOrDefault() ?? v.DocumentNumber ?? "Visa Applicant"
+            })
+            .ToDictionaryAsync(v => v.Id, ct);
 
-        var vfsNames = await _db.VfsAppointments.AsNoTracking()
+        var vfsMeta = await _db.VfsAppointments.AsNoTracking()
             .Where(v => vfsIds.Contains(v.Id))
             .Select(v => new
             {
                 v.Id,
-                HeadName = v.Head != null ? (v.Head.FirstName + " " + v.Head.LastName).Trim() : null,
-                v.Name,
-                FirstApplicantName = v.Applicants.Select(a => a.Name).FirstOrDefault()
+                v.HeadId,
+                v.AgentId,
+                HeadName = v.Head != null ? (v.Head.FirstName + " " + v.Head.LastName).Trim() : v.Agent,
+                FallbackName = !string.IsNullOrWhiteSpace(v.Name)
+                    ? v.Name
+                    : (v.Applicants.Select(a => a.Name).FirstOrDefault() ?? "VFS Appointment")
             })
-            .ToDictionaryAsync(
-                v => v.Id,
-                v => !string.IsNullOrWhiteSpace(v.HeadName) ? v.HeadName : (!string.IsNullOrWhiteSpace(v.Name) ? v.Name : (!string.IsNullOrWhiteSpace(v.FirstApplicantName) ? v.FirstApplicantName : "VFS Appointment")),
-                ct);
+            .ToDictionaryAsync(v => v.Id, ct);
 
-        var holidayNames = await _db.HolidayPackages.AsNoTracking().Include(h => h.Head)
+        var holidayMeta = await _db.HolidayPackages.AsNoTracking()
             .Where(h => holidayIds.Contains(h.Id))
-            .ToDictionaryAsync(h => h.Id, h => h.Head != null ? $"{h.Head.FirstName} {h.Head.LastName}".Trim() : h.PassengerName, ct);
+            .Select(h => new
+            {
+                h.Id,
+                h.HeadId,
+                h.AgentId,
+                HeadName = h.Head != null ? (h.Head.FirstName + " " + h.Head.LastName).Trim() : h.Agent,
+                FallbackName = h.PassengerName
+            })
+            .ToDictionaryAsync(h => h.Id, ct);
 
-        var transportNames = await _db.Transportations.AsNoTracking().Include(t => t.Head)
+        var transportMeta = await _db.Transportations.AsNoTracking()
             .Where(t => transportIds.Contains(t.Id))
-            .ToDictionaryAsync(t => t.Id, t => t.Head != null ? $"{t.Head.FirstName} {t.Head.LastName}".Trim() : (t.Name ?? "Transportation"), ct);
+            .Select(t => new
+            {
+                t.Id,
+                t.HeadId,
+                t.AgentId,
+                HeadName = t.Head != null ? (t.Head.FirstName + " " + t.Head.LastName).Trim() : t.Agent,
+                FallbackName = t.Name ?? "Transportation"
+            })
+            .ToDictionaryAsync(t => t.Id, ct);
 
-        var otherNames = await _db.OtherServices.AsNoTracking().Include(o => o.Head)
+        var otherMeta = await _db.OtherServices.AsNoTracking()
             .Where(o => otherIds.Contains(o.Id))
-            .ToDictionaryAsync(o => o.Id, o => o.Head != null ? $"{o.Head.FirstName} {o.Head.LastName}".Trim() : o.ServiceName, ct);
+            .Select(o => new
+            {
+                o.Id,
+                o.HeadId,
+                o.AgentId,
+                HeadName = o.Head != null ? (o.Head.FirstName + " " + o.Head.LastName).Trim() : o.Agent,
+                FallbackName = o.ServiceName
+            })
+            .ToDictionaryAsync(o => o.Id, ct);
 
         return records.Select(r =>
         {
-            string? clientName = null;
+            long? headId = null;
+            long? agentId = null;
+            string? headName = null;
+            string? fallbackName = null;
+
             switch (r.BookingType)
             {
-                case "Flight": flightNames.TryGetValue(r.BookingId, out clientName); break;
-                case "Hotel": hotelNames.TryGetValue(r.BookingId, out clientName); break;
-                case "Visa": visaNames.TryGetValue(r.BookingId, out clientName); break;
-                case "VFS": vfsNames.TryGetValue(r.BookingId, out clientName); break;
-                case "Holiday": holidayNames.TryGetValue(r.BookingId, out clientName); break;
-                case "Transport": transportNames.TryGetValue(r.BookingId, out clientName); break;
-                case "Other": otherNames.TryGetValue(r.BookingId, out clientName); break;
+                case "Flight":
+                    if (flightMeta.TryGetValue(r.BookingId, out var fl))
+                    {
+                        headId = fl.HeadId;
+                        agentId = fl.AgentId;
+                        headName = fl.HeadName;
+                        fallbackName = fl.FallbackName;
+                    }
+                    break;
+                case "Hotel":
+                    if (hotelMeta.TryGetValue(r.BookingId, out var ho))
+                    {
+                        headId = ho.HeadId;
+                        agentId = ho.AgentId;
+                        headName = ho.HeadName;
+                        fallbackName = ho.FallbackName;
+                    }
+                    break;
+                case "Visa":
+                    if (visaMeta.TryGetValue(r.BookingId, out var vi))
+                    {
+                        headId = vi.HeadId;
+                        agentId = vi.AgentId;
+                        headName = vi.HeadName;
+                        fallbackName = vi.FallbackName;
+                    }
+                    break;
+                case "VFS":
+                    if (vfsMeta.TryGetValue(r.BookingId, out var vf))
+                    {
+                        headId = vf.HeadId;
+                        agentId = vf.AgentId;
+                        headName = vf.HeadName;
+                        fallbackName = vf.FallbackName;
+                    }
+                    break;
+                case "Holiday":
+                    if (holidayMeta.TryGetValue(r.BookingId, out var hl))
+                    {
+                        headId = hl.HeadId;
+                        agentId = hl.AgentId;
+                        headName = hl.HeadName;
+                        fallbackName = hl.FallbackName;
+                    }
+                    break;
+                case "Transport":
+                    if (transportMeta.TryGetValue(r.BookingId, out var tr))
+                    {
+                        headId = tr.HeadId;
+                        agentId = tr.AgentId;
+                        headName = tr.HeadName;
+                        fallbackName = tr.FallbackName;
+                    }
+                    break;
+                case "Other":
+                    if (otherMeta.TryGetValue(r.BookingId, out var ot))
+                    {
+                        headId = ot.HeadId;
+                        agentId = ot.AgentId;
+                        headName = ot.HeadName;
+                        fallbackName = ot.FallbackName;
+                    }
+                    break;
             }
+
+            var resolvedHeadName = string.IsNullOrWhiteSpace(headName) ? null : headName.Trim();
+            var clientName = resolvedHeadName ?? (string.IsNullOrWhiteSpace(fallbackName) ? null : fallbackName.Trim());
 
             return new SalesmanProfitItemDto(
                 r.Id,
@@ -849,7 +960,10 @@ public class SalesmanProfitService : ISalesmanProfitService
                 r.AccountsApprovedTotal,
                 r.IsFinal,
                 r.BookingCreatedAt,
-                r.FinalizedAt
+                r.FinalizedAt,
+                headId,
+                agentId,
+                resolvedHeadName
             );
         }).ToList();
     }

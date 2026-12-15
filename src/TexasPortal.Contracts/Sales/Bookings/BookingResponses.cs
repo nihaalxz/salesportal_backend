@@ -9,6 +9,8 @@ public sealed class FlightBookingSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string FromLocation { get; init; } = null!;
@@ -37,6 +39,8 @@ public sealed class HotelBookingSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string GuestName { get; init; } = null!;
@@ -65,6 +69,8 @@ public sealed class VisaApplicationSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string? VisaPackName { get; init; }
@@ -100,6 +106,8 @@ public sealed class VfsAppointmentSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string Name { get; init; } = null!;
@@ -126,6 +134,8 @@ public sealed class HolidayPackageSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string PassengerName { get; init; } = null!;
@@ -151,6 +161,8 @@ public sealed class TransportationSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string? Name { get; init; }
@@ -177,6 +189,8 @@ public sealed class OtherServiceSummaryResponse
     public bool OperationClosed { get; set; }
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
+    public long? HeadId { get; init; }
+    public long? AgentId { get; init; }
     public string? HeadName { get; init; }
     public string? SalesmanName { get; init; }
     public string? ServiceName { get; init; }

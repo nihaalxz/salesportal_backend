@@ -49,6 +49,8 @@ public sealed class HeadsController : ControllerBase
         [FromQuery] string sortOrder = "asc",
         [FromQuery] string? type = null,
         [FromQuery] string? countryCode = null,
+        [FromQuery] System.DateTime? startDate = null,
+        [FromQuery] System.DateTime? endDate = null,
         CancellationToken ct = default)
     {
         if (!_currentUser.IsAuthenticated || _currentUser.UserId is not { } userId)
@@ -61,8 +63,27 @@ public sealed class HeadsController : ControllerBase
         if (!allowedSortBy.Contains(sortBy, System.StringComparer.OrdinalIgnoreCase))
             return BadRequest($"sortBy must be one of: {string.Join(", ", allowedSortBy)}");
 
-        var query = new HeadsListQuery(page, pageSize, searchTerm, sortBy, sortOrder, type, countryCode);
+        var query = new HeadsListQuery(page, pageSize, searchTerm, sortBy, sortOrder, type, countryCode, startDate, endDate);
         var result = await _salesReadService.GetHeadsAsync(userId, query, ct);
+        return Ok(result);
+    }
+
+    /// <summary>Gets aggregate KPI statistics for heads matching the active filters.</summary>
+    [HttpGet("summary")]
+    [ProducesResponseType(typeof(HeadSummaryStatsResponse), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetHeadsSummary(
+        [FromQuery] string? searchTerm = null,
+        [FromQuery] string? type = null,
+        [FromQuery] string? countryCode = null,
+        [FromQuery] System.DateTime? startDate = null,
+        [FromQuery] System.DateTime? endDate = null,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId is not { } userId)
+            return Unauthorized();
+
+        var result = await _salesReadService.GetHeadsSummaryAsync(userId, searchTerm, type, countryCode, startDate, endDate, ct);
         return Ok(result);
     }
 
