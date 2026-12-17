@@ -1,6 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +27,199 @@ public static class NotificationHelper
     public static bool EnableSsl { get; set; } = true;
     public static string AccountsPortalBaseUrl { get; set; } = "https://accountstexas.runasp.net";
     public static string AccountsPortalApiKey { get; set; } = "tx_secure_service_key_999_32chars_long";
+
+    private const string EmbeddedEmailLogoResourceName = "TexasPortal.Application.Assets.texas-logo-email.png";
+    private const string FallbackRemoteLogoUrl = "https://admin.texastravelsbh.com/assets/images/texas-logo.png";
+    private const string LogoContentId = "texas-logo";
+    private static readonly Lazy<byte[]?> CachedEmailLogoBytes = new(LoadEmbeddedEmailLogoBytes);
+
+    private static byte[]? LoadEmbeddedEmailLogoBytes()
+    {
+        try
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            using var stream = assembly.GetManifestResourceStream(EmbeddedEmailLogoResourceName);
+            if (stream != null)
+            {
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+        catch
+        {
+            // Fall back to remote URL when embedded resource is unavailable
+        }
+        return null;
+    }
+
+    private static string ResolveStatusTone(string? status)
+    {
+        var s = (status ?? string.Empty).Trim().ToLowerInvariant();
+        if (s is "success" or "approved" or "completed") return "approved";
+        if (s is "rejected" or "cancelled" or "deal_cancelled" or "deal cancelled") return "rejected";
+        if (s is "document update requested" or "reject pending" or "pending") return "warning";
+        return "brand";
+    }
+
+    private static string BuildFriendlyHeading(string serviceLabel, string status, bool isCreation)
+    {
+        if (isCreation)
+        {
+            return $"{serviceLabel} Submitted";
+        }
+
+        var normalized = (status ?? string.Empty).Replace("_", " ").Trim();
+        var titleStatus = string.IsNullOrWhiteSpace(normalized)
+            ? "Updated"
+            : System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(normalized.ToLowerInvariant());
+
+        return $"{serviceLabel} {titleStatus}";
+    }
+
+    public static MimeEntity BuildBrandedEmailBody(
+        string categoryLabel,
+        string headingText,
+        string badgeText,
+        string badgeTone,
+        string recipientName,
+        string introText,
+        IReadOnlyList<(string Label, string Value, bool Emphasize)> detailRows,
+        string? highlightLabel = null,
+        string? highlightValue = null)
+    {
+        var bodyBuilder = new BodyBuilder();
+        var logoBytes = CachedEmailLogoBytes.Value;
+        string logoSrc;
+        if (logoBytes is { Length: > 0 })
+        {
+            var image = bodyBuilder.LinkedResources.Add("texas-logo.png", logoBytes, ContentType.Parse("image/png"));
+            image.ContentId = LogoContentId;
+            image.ContentDisposition = new ContentDisposition(ContentDisposition.Inline);
+            logoSrc = $"cid:{LogoContentId}";
+        }
+        else
+        {
+            logoSrc = FallbackRemoteLogoUrl;
+        }
+
+        var supportHref = !string.IsNullOrWhiteSpace(SenderEmail)
+            ? $"mailto:{WebUtility.HtmlEncode(SenderEmail.Trim())}"
+            : "mailto:info@sales.texastravels.bh";
+
+        var encodedCategory = WebUtility.HtmlEncode(categoryLabel);
+        var encodedHeading = WebUtility.HtmlEncode(headingText);
+        var encodedRecipient = WebUtility.HtmlEncode(recipientName);
+        var encodedIntro = WebUtility.HtmlEncode(introText);
+
+        var rowsHtml = new StringBuilder();
+        var plainRows = new StringBuilder();
+        for (var i = 0; i < detailRows.Count; i++)
+        {
+            var (label, value, _) = detailRows[i];
+            var borderStyle = i < detailRows.Count - 1 ? "border-bottom:1px solid #e3defa;" : string.Empty;
+            var labelWidth = i == 0 ? " width=\"35%\"" : string.Empty;
+            rowsHtml.Append($@"
+        <tr>
+          <td{labelWidth} style=""padding:14px;{borderStyle}font-size:12px;font-weight:bold;color:#6b668a;text-transform:uppercase;vertical-align:top;"">{WebUtility.HtmlEncode(label)}</td>
+          <td align=""right"" style=""padding:14px;{borderStyle}font-size:15px;font-weight:bold;color:#1d1840;vertical-align:top;word-break:break-word;"">{WebUtility.HtmlEncode(value)}</td>
+        </tr>");
+            plainRows.AppendLine($"- {label}: {value}");
+        }
+
+        var highlightHtml = string.Empty;
+        if (!string.IsNullOrWhiteSpace(highlightLabel) && !string.IsNullOrWhiteSpace(highlightValue))
+        {
+            highlightHtml = $@"
+  <!-- Amount card -->
+  <tr>
+    <td style=""padding:16px 24px;"">
+      <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background:#efeafd;border-radius:14px;"">
+        <tr>
+          <td style=""padding:22px;font-size:12px;font-weight:bold;letter-spacing:1px;color:#6b668a;text-transform:uppercase;"">{WebUtility.HtmlEncode(highlightLabel)}</td>
+          <td align=""right"" style=""padding:22px;font-size:28px;font-weight:bold;color:#3b2a8f;white-space:nowrap;"">{WebUtility.HtmlEncode(highlightValue)}</td>
+        </tr>
+      </table>
+    </td>
+  </tr>";
+            plainRows.Insert(0, $"{highlightLabel}: {highlightValue}{Environment.NewLine}");
+        }
+
+        bodyBuilder.TextBody =
+            $"Texas Travels — {headingText}{Environment.NewLine}" +
+            $"Status: {badgeText}{Environment.NewLine}{Environment.NewLine}" +
+            $"Dear {recipientName},{Environment.NewLine}" +
+            $"{introText}{Environment.NewLine}{Environment.NewLine}" +
+            $"{plainRows}{Environment.NewLine}" +
+            $"This is an automated notification. Do not reply to this email.";
+
+        bodyBuilder.HtmlBody = $@"<!DOCTYPE html>
+<html lang=""en"">
+<head>
+<meta charset=""utf-8"">
+<meta name=""viewport"" content=""width=device-width, initial-scale=1"">
+<title>{encodedHeading}</title>
+</head>
+<body style=""margin:0;padding:0;background:#f4f2fc;"">
+<table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background:#f4f2fc;"">
+<tr><td align=""center"" style=""padding:16px 8px;"">
+
+<table role=""presentation"" width=""600"" cellpadding=""0"" cellspacing=""0"" style=""width:100%;max-width:600px;background:#ffffff;font-family:'Trebuchet MS',Arial,sans-serif;border-radius:16px;overflow:hidden;"">
+
+  <!-- Header -->
+  <tr>
+    <td align=""center"" bgcolor=""#3b2a8f"" style=""background:#3b2a8f;background-image:linear-gradient(135deg,#2a1b6e,#5b3fd0);padding:32px 24px 44px;"">
+      <table role=""presentation"" cellpadding=""0"" cellspacing=""0"">
+        <tr><td align=""center"" bgcolor=""#ffffff"" style=""background:#ffffff;border-radius:20px;padding:14px 20px;"">
+          <img src=""{logoSrc}"" alt=""Texas Travel &amp; Tourism"" width=""190"" style=""display:block;border:0;height:auto;"">
+        </td></tr>
+      </table>
+      <p style=""margin:34px 0 8px;font-size:13px;letter-spacing:3px;font-weight:bold;color:#9ff0e4;text-transform:uppercase;"">{encodedCategory}</p>
+      <h1 style=""margin:0;font-family:Nunito,'Trebuchet MS',Arial,sans-serif;font-size:44px;line-height:1.1;color:#ffffff;"">{encodedHeading}</h1>
+    </td>
+  </tr>
+
+  <!-- Body -->
+  <tr>
+    <td style=""padding:28px 24px 8px;"">
+      <p style=""margin:0 0 8px;font-size:20px;font-weight:bold;color:#1d1840;"">Dear {encodedRecipient},</p>
+      <p style=""margin:0;font-size:16px;line-height:1.5;color:#4a4568;"">{encodedIntro}</p>
+    </td>
+  </tr>
+
+  {highlightHtml}
+
+  <!-- Details -->
+  <tr>
+    <td style=""padding:12px 24px 24px;"">
+      <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""border:1px solid #e3defa;border-collapse:separate;border-radius:8px;"">{rowsHtml}
+      </table>
+    </td>
+  </tr>
+
+  <!-- Button -->
+  <tr>
+    <td align=""center"" style=""padding:0 24px 32px;"">
+      <a href=""{supportHref}"" style=""display:inline-block;background:#3b2a8f;color:#ffffff;font-size:16px;font-weight:bold;text-decoration:none;padding:14px 36px;border-radius:30px;"">Contact support</a>
+    </td>
+  </tr>
+
+  <!-- Footer -->
+  <tr>
+    <td align=""center"" bgcolor=""#1d1840"" style=""background:#1d1840;padding:24px;font-size:13px;color:#ffffff;"">
+      This is an automated notification. Do not reply to this email.
+    </td>
+  </tr>
+
+</table>
+
+</td></tr>
+</table>
+</body>
+</html>";
+
+        return bodyBuilder.ToMessageBody();
+    }
 
     public static async Task<string> GetDocumentNumberAsync(
         ISalesPortalDbContext db,
@@ -285,75 +483,32 @@ public static class NotificationHelper
                     emailMsg.To.Add(new MailboxAddress(capturedHeadName, capturedHeadEmail));
                     emailMsg.Subject = capturedSubject;
 
-                    var actionClass = capturedStatus.ToLower() == "success" || capturedStatus.ToLower() == "approved" || capturedStatus.ToLower() == "completed" 
-                        ? "approved" 
-                        : (capturedStatus.ToLower() == "rejected" || capturedStatus.ToLower() == "cancelled" || capturedStatus.ToLower() == "deal_cancelled" || capturedStatus.ToLower() == "deal cancelled" ? "rejected" : "other");
-
                     var statusDisplay = capturedStatus.Replace("_", " ").ToUpper();
-                    var headingText = capturedIsCreation ? $"{capturedServiceLabel} Submitted" : $"{capturedServiceLabel} Status: {statusDisplay}";
-                    var introMessage = capturedIsCreation 
-                        ? $"Your {capturedServiceLabel.ToLower()} request (#{capturedDocNo}) has been successfully submitted and is currently being processed." 
-                        : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}.";
+                    var badgeTone = ResolveStatusTone(capturedStatus);
+                    var headingText = BuildFriendlyHeading(capturedServiceLabel, capturedStatus, capturedIsCreation);
+                    var introMessage = capturedIsCreation
+                        ? $"Your {capturedServiceLabel.ToLower()} request (#{capturedDocNo}) has been successfully submitted and is currently being processed."
+                        : (badgeTone == "approved"
+                            ? $"Great news! The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}."
+                            : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}.");
 
-                    var bodyBuilder = new BodyBuilder
+                    var detailRows = new List<(string Label, string Value, bool Emphasize)>
                     {
-                        HtmlBody = $@"<!DOCTYPE html>
-<html>
-<head>
-    <meta charset=""utf-8"" />
-    <title>{capturedServiceLabel} Notification</title>
-    <style>
-        body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; margin: 0; padding: 20px; color: #1f2937; }}
-        .card {{ max-width: 600px; background-color: #ffffff; margin: 0 auto; padding: 30px; border-radius: 16px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }}
-        .logo {{ font-size: 24px; font-weight: bold; color: #2563eb; text-align: center; margin-bottom: 20px; text-transform: uppercase; letter-spacing: 1px; }}
-        .title {{ font-size: 20px; font-weight: bold; margin-bottom: 15px; color: #111827; }}
-        .status-badge {{ display: inline-block; padding: 6px 12px; border-radius: 9999px; font-size: 13px; font-weight: bold; text-transform: uppercase; margin-bottom: 20px; }}
-        .status-approved {{ background-color: #d1fae5; color: #065f46; }}
-        .status-rejected {{ background-color: #fee2e2; color: #991b1b; }}
-        .status-other {{ background-color: #f3f4f6; color: #374151; }}
-        .details-table {{ width: 100%; border-collapse: collapse; margin-top: 15px; }}
-        .details-table th, .details-table td {{ padding: 10px; text-align: left; border-bottom: 1px solid #e5e7eb; font-size: 14px; }}
-        .details-table th {{ color: #6b7280; font-weight: 500; }}
-        .footer {{ margin-top: 30px; text-align: center; font-size: 12px; color: #9ca3af; }}
-    </style>
-</head>
-<body>
-    <div class=""card"">
-        <div class=""logo"">Texas Travels</div>
-        <div class=""title"">{headingText}</div>
-        <div class=""status-badge status-{actionClass}"">{capturedStatus.ToUpper()}</div>
-        <p>Dear {capturedHeadName},</p>
-        <p>{introMessage}</p>
-        
-        <table class=""details-table"">
-            <tr>
-                <th>Service Type</th>
-                <td>{capturedServiceLabel}</td>
-            </tr>
-            <tr>
-                <th>Document Number</th>
-                <td>{capturedDocNo}</td>
-            </tr>
-            <tr>
-                <th>Amount</th>
-                <td>{capturedAmount:N3} BHD</td>
-            </tr>
-            <tr>
-                <th>Details</th>
-                <td>{capturedDetails}</td>
-            </tr>
-        </table>
-        
-        <div class=""footer"">
-            &copy; {DateTime.UtcNow.Year} Texas Travels. All rights reserved.<br/>
-            This is an automated notification. Please contact Texas Travels support if you have any questions.
-        </div>
-    </div>
-</body>
-</html>"
+                        ("Service Type", capturedServiceLabel, false),
+                        ("Document Number", capturedDocNo, true),
+                        ("Details", string.IsNullOrWhiteSpace(capturedDetails) ? "—" : capturedDetails, false)
                     };
 
-                    emailMsg.Body = bodyBuilder.ToMessageBody();
+                    emailMsg.Body = BuildBrandedEmailBody(
+                        categoryLabel: capturedIsCreation ? "New Request Confirmation" : "Service Status Update",
+                        headingText: headingText,
+                        badgeText: statusDisplay,
+                        badgeTone: badgeTone,
+                        recipientName: capturedHeadName,
+                        introText: introMessage,
+                        detailRows: detailRows,
+                        highlightLabel: "Total Amount",
+                        highlightValue: $"{capturedAmount:N3} BHD");
 
                     using var client = new SmtpClient();
                     var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
@@ -364,6 +519,7 @@ public static class NotificationHelper
                     }
                     await client.SendAsync(emailMsg, CancellationToken.None);
                     await client.DisconnectAsync(true, CancellationToken.None);
+                    Console.WriteLine($"[SMTP SENT] Head notification sent to {capturedHeadEmail} ({capturedSubject})");
                 }
                 catch (Exception ex)
                 {
@@ -526,73 +682,28 @@ public static class NotificationHelper
         emailMsg.To.Add(new MailboxAddress(userName, userEmail));
         emailMsg.Subject = $"[Texas Travels] {title}";
 
-        var actionClass = status.ToLower() == "success" || status.ToLower() == "approved" || status.ToLower() == "completed" 
-            ? "approved" 
-            : (status.ToLower() == "rejected" || status.ToLower() == "cancelled" || status.ToLower() == "deal_cancelled" || status.ToLower() == "deal cancelled" ? "rejected" : "other");
-            
         var statusText = status.Replace("_", " ").ToUpper();
-
+        var badgeTone = ResolveStatusTone(status);
         var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
+        var headingText = BuildFriendlyHeading(serviceLabel, status, isCreation: false);
 
-        var bodyBuilder = new BodyBuilder
+        var detailRows = new List<(string Label, string Value, bool Emphasize)>
         {
-            HtmlBody = $@"<!DOCTYPE html>
-<html>
-<head>
-    <meta charset=""utf-8"" />
-    <title>Booking Status Update</title>
-    <style>
-        body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; margin: 0; padding: 20px; color: #1f2937; }}
-        .card {{ max-width: 600px; background-color: #ffffff; margin: 0 auto; padding: 30px; border-radius: 16px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }}
-        .logo {{ font-size: 24px; font-weight: bold; color: #2563eb; text-align: center; margin-bottom: 20px; text-transform: uppercase; letter-spacing: 1px; }}
-        .title {{ font-size: 20px; font-weight: bold; margin-bottom: 15px; color: #111827; }}
-        .status-badge {{ display: inline-block; padding: 6px 12px; border-radius: 9999px; font-size: 13px; font-weight: bold; text-transform: uppercase; margin-bottom: 20px; }}
-        .status-approved {{ background-color: #d1fae5; color: #065f46; }}
-        .status-rejected {{ background-color: #fee2e2; color: #991b1b; }}
-        .status-other {{ background-color: #f3f4f6; color: #374151; }}
-        .details-table {{ width: 100%; border-collapse: collapse; margin-top: 15px; }}
-        .details-table th, .details-table td {{ padding: 10px; text-align: left; border-bottom: 1px solid #e5e7eb; font-size: 14px; }}
-        .details-table th {{ color: #6b7280; font-weight: 500; }}
-        .footer {{ margin-top: 30px; text-align: center; font-size: 12px; color: #9ca3af; }}
-    </style>
-</head>
-<body>
-    <div class=""card"">
-        <div class=""logo"">Texas Travels</div>
-        <div class=""title"">Booking Status Changed</div>
-        <div class=""status-badge status-{actionClass}"">{statusText}</div>
-        <p>Dear {userName},</p>
-        <p>{message}</p>
-        
-        <table class=""details-table"">
-            <tr>
-                <th>Service Type</th>
-                <td>{serviceLabel}</td>
-            </tr>
-            <tr>
-                <th>Document Number</th>
-                <td>{docNo}</td>
-            </tr>
-            <tr>
-                <th>Amount</th>
-                <td>{amount:N3} BHD</td>
-            </tr>
-            <tr>
-                <th>Details</th>
-                <td>{details}</td>
-            </tr>
-        </table>
-        
-        <div class=""footer"">
-            &copy; {DateTime.UtcNow.Year} Texas Travels. All rights reserved.<br/>
-            This is an automated notification. Please do not reply directly to this email.
-        </div>
-    </div>
-</body>
-</html>"
+            ("Service Type", serviceLabel, false),
+            ("Document Number", docNo, true),
+            ("Details", string.IsNullOrWhiteSpace(details) ? "—" : details, false)
         };
 
-        emailMsg.Body = bodyBuilder.ToMessageBody();
+        emailMsg.Body = BuildBrandedEmailBody(
+            categoryLabel: "Service Status Update",
+            headingText: headingText,
+            badgeText: statusText,
+            badgeTone: badgeTone,
+            recipientName: userName,
+            introText: message,
+            detailRows: detailRows,
+            highlightLabel: "Total Amount",
+            highlightValue: $"{amount:N3} BHD");
 
         using var client = new SmtpClient();
         var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
@@ -603,6 +714,7 @@ public static class NotificationHelper
         }
         await client.SendAsync(emailMsg, ct);
         await client.DisconnectAsync(true, ct);
+        Console.WriteLine($"[SMTP SENT] Salesman status notification sent to {userEmail} ([Texas Travels] {title})");
     }
 
     public static async Task SendLeadReminderNotificationAsync(
@@ -653,66 +765,23 @@ public static class NotificationHelper
             emailMsg.To.Add(new MailboxAddress(user.Name, user.Email));
             emailMsg.Subject = $"[Texas Travels] {title}";
 
-            var bodyBuilder = new BodyBuilder
+            var leadRows = new List<(string Label, string Value, bool Emphasize)>
             {
-                HtmlBody = $@"<!DOCTYPE html>
-<html>
-<head>
-    <meta charset=""utf-8"" />
-    <title>Lead Follow-up Reminder</title>
-    <style>
-        body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; margin: 0; padding: 20px; color: #1f2937; }}
-        .card {{ max-width: 600px; background-color: #ffffff; margin: 0 auto; padding: 30px; border-radius: 16px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }}
-        .logo {{ font-size: 24px; font-weight: bold; color: #16a34a; text-align: center; margin-bottom: 20px; text-transform: uppercase; letter-spacing: 1px; }}
-        .title {{ font-size: 20px; font-weight: bold; margin-bottom: 15px; color: #111827; }}
-        .reminder-badge {{ display: inline-block; padding: 6px 14px; border-radius: 9999px; font-size: 13px; font-weight: bold; background-color: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; margin-bottom: 20px; }}
-        .details-table {{ width: 100%; border-collapse: collapse; margin-top: 15px; }}
-        .details-table th, .details-table td {{ padding: 10px; text-align: left; border-bottom: 1px solid #e5e7eb; font-size: 14px; }}
-        .details-table th {{ color: #6b7280; font-weight: 500; }}
-        .footer {{ margin-top: 30px; text-align: center; font-size: 12px; color: #9ca3af; }}
-    </style>
-</head>
-<body>
-    <div class=""card"">
-        <div class=""logo"">Texas Travels</div>
-        <div class=""title"">Lead Follow-up Reminder</div>
-        <div class=""reminder-badge"">REMINDER DUE TODAY</div>
-        <p>Dear {user.Name},</p>
-        <p>This is an automated reminder to follow up with your sales prospect <strong>{lead.Name}</strong>.</p>
-        
-        <table class=""details-table"">
-            <tr>
-                <th>Prospect Name</th>
-                <td><strong>{lead.Name}</strong></td>
-            </tr>
-            <tr>
-                <th>Contact Mobile</th>
-                <td>{lead.CountryCode} {lead.MobileNo}</td>
-            </tr>
-            <tr>
-                <th>Lead Source</th>
-                <td>{lead.LeadSource ?? "N/A"}</td>
-            </tr>
-            <tr>
-                <th>Status</th>
-                <td>{lead.Status}</td>
-            </tr>
-            <tr>
-                <th>Description / Notes</th>
-                <td>{lead.Description ?? "No description provided."}</td>
-            </tr>
-        </table>
-        
-        <div class=""footer"">
-            &copy; {DateTime.UtcNow.Year} Texas Travels. All rights reserved.<br/>
-            This is an automated notification. Please do not reply directly to this email.
-        </div>
-    </div>
-</body>
-</html>"
+                ("Prospect Name", lead.Name, true),
+                ("Contact Mobile", $"{lead.CountryCode} {lead.MobileNo}".Trim(), false),
+                ("Lead Source", lead.LeadSource ?? "N/A", false),
+                ("Status", lead.Status, false),
+                ("Description / Notes", string.IsNullOrWhiteSpace(lead.Description) ? "No description provided." : lead.Description, false)
             };
 
-            emailMsg.Body = bodyBuilder.ToMessageBody();
+            emailMsg.Body = BuildBrandedEmailBody(
+                categoryLabel: "CRM Follow-Up Alert",
+                headingText: "Lead Follow-up Reminder",
+                badgeText: "REMINDER DUE TODAY",
+                badgeTone: "warning",
+                recipientName: user.Name,
+                introText: $"This is an automated reminder to follow up with your sales prospect {lead.Name}.",
+                detailRows: leadRows);
 
             using var client = new SmtpClient();
             var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
@@ -723,6 +792,7 @@ public static class NotificationHelper
             }
             await client.SendAsync(emailMsg, ct);
             await client.DisconnectAsync(true, ct);
+            Console.WriteLine($"[SMTP SENT] Lead reminder sent to {user.Email} ([Texas Travels] {title})");
         }
         catch (Exception ex)
         {
