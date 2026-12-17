@@ -1750,10 +1750,17 @@ END CATCH;
         if (booking.Applicants != null && booking.Applicants.Count > 0)
         {
             var perApplicant = newPayable / booking.Applicants.Count;
+            var fallbackOldPerApplicant = oldPayable / booking.Applicants.Count;
             foreach (var app in booking.Applicants)
             {
+                var previousApplicantPayable = app.PayableAmount > 0m ? app.PayableAmount : fallbackOldPerApplicant;
                 app.PayableAmount = perApplicant;
                 app.Profit = app.PayableAmount - app.ExpectedSupplierCost;
+                if (app.UnpaidAmount.HasValue)
+                {
+                    var alreadyPaid = Math.Max(0m, previousApplicantPayable - app.UnpaidAmount.Value);
+                    app.UnpaidAmount = Math.Max(0m, perApplicant - alreadyPaid);
+                }
             }
         }
 

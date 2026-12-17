@@ -208,7 +208,7 @@ public class PayableAmountAdjustmentTests
             CreatedAt = DateTime.UtcNow.AddDays(-1),
             Applicants = new List<SalesVisaApplicant>
             {
-                new SalesVisaApplicant { Id = 500, FName = "Ali", LName = "Hassan", PaymentMethod = "credit", PayableAmount = 100m, ExpectedSupplierCost = 40m, Profit = 60m }
+                new SalesVisaApplicant { Id = 500, FName = "Ali", LName = "Hassan", PaymentMethod = "credit", PayableAmount = 100m, UnpaidAmount = 100m, ExpectedSupplierCost = 40m, Profit = 60m }
             }
         };
         db.SalesVisaApplications.Add(visa);
@@ -266,6 +266,10 @@ public class PayableAmountAdjustmentTests
         var updatedHead = await db.Heads.FirstAsync(h => h.Id == 1);
         Assert.Equal(-80m, updatedHead.Wallet);
 
+        var updatedApplicant = await db.SalesVisaApplicants.FirstAsync(a => a.Id == 500);
+        Assert.Equal(80m, updatedApplicant.PayableAmount);
+        Assert.Equal(80m, updatedApplicant.UnpaidAmount);
+
         var updatedRec = await db.CreditReceivables.FirstAsync(r => r.Id == 90);
         Assert.Equal(80m, updatedRec.CachedOutstandingAmount);
 
@@ -317,7 +321,7 @@ public class PayableAmountAdjustmentTests
             CreatedAt = DateTime.UtcNow.AddDays(-1),
             Applicants = new List<SalesVisaApplicant>
             {
-                new SalesVisaApplicant { Id = 501, FName = "Omar", LName = "Nasser", PaymentMethod = "credit", PayableAmount = 100m, ExpectedSupplierCost = 60m, Profit = 40m }
+                new SalesVisaApplicant { Id = 501, FName = "Omar", LName = "Nasser", PaymentMethod = "credit", PayableAmount = 100m, UnpaidAmount = 100m, ExpectedSupplierCost = 60m, Profit = 40m }
             }
         });
 
@@ -359,6 +363,10 @@ public class PayableAmountAdjustmentTests
 
         var updatedHead = await db.Heads.FirstAsync(h => h.Id == 2);
         Assert.Equal(-130m, updatedHead.Wallet);
+
+        var updatedApplicant = await db.SalesVisaApplicants.FirstAsync(a => a.Id == 501);
+        Assert.Equal(130m, updatedApplicant.PayableAmount);
+        Assert.Equal(130m, updatedApplicant.UnpaidAmount);
 
         var updatedRec = await db.CreditReceivables.FirstAsync(r => r.Id == 91);
         Assert.Equal(130m, updatedRec.TotalAmount);
