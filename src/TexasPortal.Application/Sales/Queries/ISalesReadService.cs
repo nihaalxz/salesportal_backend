@@ -115,7 +115,9 @@ public sealed record PerformanceListQuery(
 public sealed record ReceiptsListQuery(
     int Page = 1,
     int PageSize = 10,
-    string? SearchTerm = null);
+    string? SearchTerm = null,
+    long? HeadId = null,
+    long? AgentId = null);
 
 public sealed record DisputesListQuery(
     int Page = 1,

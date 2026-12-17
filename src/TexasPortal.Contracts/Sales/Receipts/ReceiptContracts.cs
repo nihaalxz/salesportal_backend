@@ -25,6 +25,7 @@ public class ReceiptSummaryResponse
     public long Id { get; init; }
     public string? DocumentNumber { get; init; }
     public string ReceiptId { get; init; } = null!; // e.g. INV1023
+    public long? HeadId { get; init; }
     public string? HeadName { get; init; }
     public string ClientType { get; init; } = null!;
     public string? AgentName { get; init; }
@@ -52,7 +53,6 @@ public sealed class ReceiptAllocationDetailResponse
 public class ReceiptDetailResponse : ReceiptSummaryResponse
 {
     public string Narration { get; init; } = null!;
-    public long? HeadId { get; init; }
     public long? BookingId { get; init; }
     public long? BankId { get; init; }
     public string? PaymentProof { get; init; }

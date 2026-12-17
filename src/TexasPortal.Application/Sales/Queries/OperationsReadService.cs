@@ -1571,6 +1571,7 @@ public sealed class OperationsReadService : IOperationsReadService
         var s = status.Trim().ToLower().Replace("_", " ");
         if (s is "underreview" or "processing") return "under review";
         if (s is "operatorworkcomplete") return "operator work complete";
+        if (s is "govtportalprocessing") return "govt portal processing";
         return s;
     }
 
@@ -1612,6 +1613,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
+            }
+            else if (targetStatus == "govt portal processing")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
             }
             else
             {
@@ -2033,6 +2039,11 @@ public sealed class OperationsReadService : IOperationsReadService
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
             }
+            else if (targetStatus == "govt portal processing")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
+            }
             else
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == targetStatus);
@@ -2248,6 +2259,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "operator work complete" || x.ProcessingStatus.ToLower() == "operator_work_complete");
+            }
+            else if (targetStatus == "govt portal processing")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
             }
             else
             {
@@ -3018,6 +3034,13 @@ public sealed class OperationsReadService : IOperationsReadService
         var totalPositiveWallet = await q.Where(h => h.Wallet > 0).SumAsync(h => (decimal?)h.Wallet, ct) ?? 0m;
         var totalNegativeWallet = await q.Where(h => h.Wallet < 0).SumAsync(h => (decimal?)h.Wallet, ct) ?? 0m;
 
+        var profitQ = _db.SalesmanProfitRecords.AsNoTracking().Where(r => r.IsFinal);
+        if (salesmanId.HasValue && salesmanId.Value > 0)
+        {
+            profitQ = profitQ.Where(r => r.SalesmanId == salesmanId.Value);
+        }
+        var totalFinalizedProfit = await profitQ.SumAsync(r => (decimal?)r.ProfitAmount, ct) ?? 0m;
+
         return new HeadSummaryStatsResponse
         {
             TotalCount = totalCount,
@@ -3025,7 +3048,8 @@ public sealed class OperationsReadService : IOperationsReadService
             AgentCount = agentCount,
             TotalWallet = totalWallet,
             TotalPositiveWallet = totalPositiveWallet,
-            TotalNegativeWallet = totalNegativeWallet
+            TotalNegativeWallet = totalNegativeWallet,
+            TotalFinalizedProfit = totalFinalizedProfit
         };
     }
 
@@ -3398,7 +3422,7 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 "flight" or "flights" or "flight_booking" => flightPayMap.GetValueOrDefault(l.ServiceId),
                 "hotel" or "hotels" or "hotel_booking" => hotelPayMap.GetValueOrDefault(l.ServiceId),
-                "visa" or "visas" or "visa_application" => visaPayMap.GetValueOrDefault(l.ServiceId),
+                "visa" or "visas" or "visa_application" or "visa_application_payable_adjustment" => visaPayMap.GetValueOrDefault(l.ServiceId),
                 "holiday" or "holidays" or "holiday_package" => holidayPayMap.GetValueOrDefault(l.ServiceId),
                 "transport" or "transportation" => transportPayMap.GetValueOrDefault(l.ServiceId),
                 "other" or "otherservice" or "other_service" => otherPayMap.GetValueOrDefault(l.ServiceId),
@@ -3487,7 +3511,11 @@ public sealed class OperationsReadService : IOperationsReadService
         // Apply serviceType filter if specified
         if (!string.IsNullOrWhiteSpace(serviceType) && !string.Equals(serviceType, "all", StringComparison.OrdinalIgnoreCase))
         {
-            entries = entries.Where(e => IsSameServiceType(e.Type, serviceType)).ToList();
+            entries = entries.Where(e =>
+                IsSameServiceType(e.Type, serviceType) ||
+                (string.Equals(NormalizeServiceType(serviceType), "visa", StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(e.Type, "visa_application_payable_adjustment", StringComparison.OrdinalIgnoreCase))
+            ).ToList();
         }
 
         // Apply search term filter if specified
@@ -3620,6 +3648,7 @@ public sealed class OperationsReadService : IOperationsReadService
                 Id = x.Id,
                 DocumentNumber = x.DocumentNumber,
                 ReceiptId = x.ReceiptId,
+                HeadId = x.HeadId,
                 HeadName = x.Head != null 
                     ? (x.Head.FirstName + " " + x.Head.LastName).Trim() 
                     : (x.AgentId != null ? _db.Heads.Where(h => h.Id == x.AgentId).Select(h => h.FirstName + " " + h.LastName).FirstOrDefault() : null),

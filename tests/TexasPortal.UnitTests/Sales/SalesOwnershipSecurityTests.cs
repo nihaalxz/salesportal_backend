@@ -447,5 +447,32 @@ namespace TexasPortal.UnitTests.Sales
             var otherUserDetail = await service.GetOtherServiceByIdAsync(999, "50");
             Assert.Null(otherUserDetail);
         }
+
+        [Fact]
+        public async Task GetReceiptsAsync_FiltersByHeadIdAndAgentId()
+        {
+            var db = CreateInMemoryDbContext();
+            var service = new SalesReadService(db, new FakeAgentsApiClient(), new FakeOperationalAssignmentClient(), null!, new FakeSupplierCostReconciliationService());
+            var now = DateTime.UtcNow;
+
+            db.Heads.AddRange(
+                new Head { Id = 11, CreatedBy = 200, FirstName = "Ali", LastName = "Khan", Email = "ali@test.com", MobileNo = "123", Nationality = "BH", Address = "Manama", Status = "active" },
+                new Head { Id = 12, CreatedBy = 200, FirstName = "Sara", LastName = "Noor", Email = "sara@test.com", MobileNo = "456", Nationality = "BH", Address = "Manama", Status = "active" }
+            );
+            db.Receipts.AddRange(
+                new Receipt { Id = 1, CreatedBy = 200, ReceiptId = "R-1", DocumentNumber = "TXSRCPT1", HeadId = 11, PaymentMode = "cash", Service = "visas", Amount = 50m, Narration = "Payment 1", Status = "success", CreatedAt = now.AddMinutes(-2) },
+                new Receipt { Id = 2, CreatedBy = 200, ReceiptId = "R-2", DocumentNumber = "TXSRCPT2", HeadId = 12, PaymentMode = "cash", Service = "visas", Amount = 75m, Narration = "Payment 2", Status = "success", CreatedAt = now.AddMinutes(-1) },
+                new Receipt { Id = 3, CreatedBy = 200, ReceiptId = "R-3", DocumentNumber = "TXSRCPT3", AgentId = 88, PaymentMode = "online", Service = "flights", Amount = 120m, Narration = "Payment 3", Status = "success", CreatedAt = now }
+            );
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            var byHead = await service.GetReceiptsAsync(200, new ReceiptsListQuery(Page: 1, PageSize: 10, HeadId: 11));
+            var headMatch = Assert.Single(byHead.Items);
+            Assert.Equal("TXSRCPT1", headMatch.DocumentNumber);
+
+            var byAgent = await service.GetReceiptsAsync(200, new ReceiptsListQuery(Page: 1, PageSize: 10, AgentId: 88));
+            var agentMatch = Assert.Single(byAgent.Items);
+            Assert.Equal("TXSRCPT3", agentMatch.DocumentNumber);
+        }
     }
 }

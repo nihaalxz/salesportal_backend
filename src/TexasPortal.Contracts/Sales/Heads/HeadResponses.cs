@@ -50,4 +50,5 @@ public sealed class HeadSummaryStatsResponse
     public decimal TotalWallet { get; init; }
     public decimal TotalPositiveWallet { get; init; }
     public decimal TotalNegativeWallet { get; init; }
+    public decimal TotalFinalizedProfit { get; init; }
 }

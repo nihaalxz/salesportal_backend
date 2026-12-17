@@ -488,4 +488,123 @@ public class CustomerAccountCommandService : ICustomerAccountCommandService, ICu
 
         await _db.SaveChangesAsync(ct);
     }
+
+    public async Task<(decimal BalanceApplied, decimal ReceivableCreated)> ProcessBookingChargeIncreaseAsync(
+        long headId,
+        HeadType headType,
+        decimal additionalAmount,
+        string bookingId,
+        string bookingNumber,
+        string bookingModule,
+        long salesmanId,
+        long createdBy,
+        string remarks,
+        string? correlationId = null,
+        CancellationToken ct = default)
+    {
+        if (additionalAmount <= 0m) return (0m, 0m);
+
+        Head? head = null;
+        if (headType == HeadType.Customer)
+        {
+            head = await _db.Heads.FirstOrDefaultAsync(h => h.Id == headId && h.DeletedAt == null, ct);
+            if (head == null) throw new InvalidOperationException($"Head #{headId} not found.");
+        }
+
+        var summary = await _queryService.GetAccountSummaryAsync(headId, headType, ct);
+        var availableBalance = Math.Max(0m, summary?.Balance ?? head?.Balance ?? 0m);
+        var balanceApplied = Math.Min(availableBalance, additionalAmount);
+        var receivableNeeded = additionalAmount - balanceApplied;
+        var cid = correlationId ?? $"payable-increase-{bookingModule.ToLowerInvariant()}-{bookingId}-{Guid.NewGuid():N}";
+
+        var accountTxn = new CustomerAccountTransaction
+        {
+            HeadId = headId,
+            TransactionType = CustomerAccountTransactionType.BookingCharge,
+            Amount = -additionalAmount,
+            Currency = "BHD",
+            CorrelationId = cid,
+            ReferenceId = bookingNumber,
+            TransactionDate = DateTime.UtcNow,
+            CreatedBy = createdBy,
+            Remarks = remarks
+        };
+        _db.CustomerAccountTransactions.Add(accountTxn);
+
+        var balTxn = new BalanceTransaction
+        {
+            HeadId = headId,
+            TransactionType = BalanceTransactionType.Booking,
+            Amount = -additionalAmount,
+            Currency = "BHD",
+            CorrelationId = cid,
+            ReferenceId = bookingNumber,
+            TransactionDate = DateTime.UtcNow,
+            CreatedBy = createdBy,
+            Remarks = remarks
+        };
+        _db.BalanceTransactions.Add(balTxn);
+
+        if (headType == HeadType.Customer && head != null)
+        {
+            head.Balance -= additionalAmount;
+            _db.Entry(head).State = EntityState.Modified;
+        }
+        else if (headType == HeadType.Agent)
+        {
+            await _agentsApiClient.DebitAgentWalletAsync(headId, additionalAmount, remarks, ct);
+        }
+
+        if (receivableNeeded > 0m)
+        {
+            var existingRec = await _db.CreditReceivables
+                .FirstOrDefaultAsync(r =>
+                    (headType == HeadType.Agent ? r.AgentId == headId : r.HeadId == headId) &&
+                    r.HeadType == headType &&
+                    (r.BookingNumber == bookingNumber || r.BookingId == bookingId) &&
+                    r.Status != ReceivableStatus.Closed &&
+                    r.Status != ReceivableStatus.Cancelled,
+                    ct);
+
+            if (existingRec != null)
+            {
+                existingRec.TotalAmount += receivableNeeded;
+                existingRec.CachedOutstandingAmount += receivableNeeded;
+                _db.Entry(existingRec).State = EntityState.Modified;
+
+                _db.ReceivableTransactions.Add(new ReceivableTransaction
+                {
+                    ReceivableId = existingRec.Id,
+                    TransactionType = CreditTransactionType.Adjustment,
+                    Amount = receivableNeeded,
+                    CorrelationId = cid,
+                    ReferenceId = bookingNumber,
+                    TransactionDate = DateTime.UtcNow,
+                    CreatedBy = createdBy,
+                    Remarks = remarks
+                });
+            }
+            else
+            {
+                await _receivableService.CreateReceivableAsync(
+                    new CreateReceivableDto(
+                        BookingId: bookingId,
+                        BookingNumber: bookingNumber,
+                        BookingModule: bookingModule,
+                        HeadId: headType == HeadType.Customer ? headId : null,
+                        HeadType: headType.ToString(),
+                        CustomerId: headType == HeadType.Customer ? headId : null,
+                        AgentId: headType == HeadType.Agent ? headId : null,
+                        SalesmanId: salesmanId,
+                        TotalAmount: receivableNeeded,
+                        CreditTerm: "Days30",
+                        Remarks: remarks
+                    ),
+                    ct);
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+        return (balanceApplied, receivableNeeded);
+    }
 }

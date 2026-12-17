@@ -2525,6 +2525,16 @@ public sealed class SalesReadService : ISalesReadService
             .Include(x => x.Creator)
             .Where(x => x.CreatedBy == userId && x.DeletedAt == null);
 
+        if (query.HeadId.HasValue && query.HeadId.Value > 0)
+        {
+            q = q.Where(x => x.HeadId == query.HeadId.Value);
+        }
+
+        if (query.AgentId.HasValue && query.AgentId.Value > 0)
+        {
+            q = q.Where(x => x.AgentId == query.AgentId.Value);
+        }
+
         if (!string.IsNullOrWhiteSpace(query.SearchTerm))
         {
             var term = query.SearchTerm.Trim().ToLower();

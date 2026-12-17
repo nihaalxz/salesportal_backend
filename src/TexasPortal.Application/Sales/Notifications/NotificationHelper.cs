@@ -398,22 +398,29 @@ public static class NotificationHelper
         var statusLower = status.ToLowerInvariant().Replace("_", " ");
         var isDealCancelled = statusLower == "deal cancelled";
         var isRejectPending = statusLower == "reject pending";
+        var isGovtPortalProcessing = statusLower == "govt portal processing";
         var action = statusLower == "success" || statusLower == "approved" || statusLower == "completed"
             ? "approved"
             : (statusLower == "document update requested"
                 ? "document update requested"
                 : (isDealCancelled
                     ? "deal cancelled"
-                    : (isRejectPending ? "reject pending" : "rejected")));
+                    : (isGovtPortalProcessing
+                        ? "govt portal processing"
+                        : (isRejectPending ? "reject pending" : "rejected"))));
         var serviceLabel = serviceType.Replace("_", " ");
         var title = statusLower == "document update requested"
             ? $"{serviceLabel} Document Update Requested"
-            : (isDealCancelled ? $"{serviceLabel} Deal Cancelled" : $"{serviceLabel} {action}");
+            : (isDealCancelled
+                ? $"{serviceLabel} Deal Cancelled"
+                : (isGovtPortalProcessing ? $"{serviceLabel} Govt Portal Processing" : $"{serviceLabel} {action}"));
         var message = statusLower == "document update requested"
             ? $"Operations team requested a document update for {docDisplay}. Note: {details}"
             : (isDealCancelled
                 ? $"Deal cancelled for {serviceLabel.ToLower()} {docDisplay}. Net recredit: {amount:N3} BHD."
-                : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD).");
+                : (isGovtPortalProcessing
+                    ? $"Your {serviceLabel.ToLower()} {docDisplay} status has been updated to Govt Portal Processing."
+                    : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD)."));
 
         var payload = new
         {

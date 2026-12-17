@@ -12,6 +12,7 @@ using TexasPortal.Application.Sales.Receipts;
 using TexasPortal.Application.Sales.Services;
 using TexasPortal.Contracts.Notifications;
 using TexasPortal.Domain.Entities;
+using TexasPortal.Domain.Enums;
 
 namespace TexasPortal.Application.Sales;
 
@@ -63,6 +64,25 @@ public record MarkVisaRejectPendingResult(
     string? Message = null
 );
 
+public record MarkVisaGovtPortalProcessingResult(
+    bool Success,
+    int StatusCode,
+    long VisaId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    string? Message = null
+);
+
+public record UpdateVisaPayableAmountResult(
+    bool Found,
+    long Id,
+    decimal PayableAmount,
+    decimal Profit,
+    decimal OldPayableAmount,
+    decimal BalanceAdjustment,
+    string AdjustmentDirection
+);
+
 public class ApplicationFile
 {
     public Stream Stream { get; set; } = null!;
@@ -102,7 +122,9 @@ public interface IOperationsWriteService
     Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, decimal additionalDeduction, CancellationToken ct = default);
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
     Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default);
+    Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default);
+    Task<UpdateVisaPayableAmountResult> UpdateVisaPayableAmountAsync(long id, decimal newPayable, CancellationToken ct = default);
 }
 
 public sealed class OperationsWriteService : IOperationsWriteService
@@ -1021,11 +1043,13 @@ END CATCH;
                 string.Equals(currentProcessingStatus, "documents_resubmitted", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "operator work complete", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "operator_work_complete", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "govt portal processing", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(currentProcessingStatus, "govt_portal_processing", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(currentProcessingStatus, "approved", StringComparison.OrdinalIgnoreCase);
 
             if (!isCancellableStatus)
             {
-                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, or approved (current: {currentProcessingStatus}).");
+                return new DealCancelBookingResult(false, 400, profitBookingType, id, docNumber, currentProcessingStatus ?? "", isOperationClosed, 0m, null, null, $"Deal cancellation is only allowed while processing status is pending, under review, document update requested, operator work complete, govt portal processing, or approved (current: {currentProcessingStatus}).");
             }
 
             static bool IsApprovedFee(string? status, long? accountsPaymentId) =>
@@ -1456,6 +1480,58 @@ END CATCH;
         return true;
     }
 
+    public async Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null)
+        {
+            return new MarkVisaGovtPortalProcessingResult(false, 404, id, null, "", "Visa application not found.");
+        }
+
+        if (booking.OperationClosed)
+        {
+            return new MarkVisaGovtPortalProcessingResult(false, 400, id, booking.DocumentNumber, booking.ProcessingStatus ?? "", "Cannot update an operationally closed visa application.");
+        }
+
+        var currentStatus = (booking.ProcessingStatus ?? string.Empty).Trim();
+        var normStatus = currentStatus.ToLowerInvariant().Replace("_", " ");
+
+        if (normStatus == "govt portal processing")
+        {
+            return new MarkVisaGovtPortalProcessingResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Govt Portal Processing", "Visa is already in Govt Portal Processing status.");
+        }
+
+        if (normStatus != "operator work complete")
+        {
+            return new MarkVisaGovtPortalProcessingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be moved to Govt Portal Processing after Operator Work Complete (current: {booking.ProcessingStatus}).");
+        }
+
+        booking.ProcessingStatus = "Govt Portal Processing";
+        booking.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+            _db, booking.UserId, "visa_application", id, "govt_portal_processing", booking.PayableAmount,
+            $"{booking.VisaPackName}", ct, booking.DocumentNumber);
+
+        return new MarkVisaGovtPortalProcessingResult(
+            true,
+            200,
+            booking.Id,
+            booking.DocumentNumber,
+            booking.ProcessingStatus,
+            "Visa marked as Govt Portal Processing."
+        );
+    }
+
     public async Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default)
     {
         var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -1482,9 +1558,9 @@ END CATCH;
             return new MarkVisaRejectPendingResult(false, 409, id, booking.DocumentNumber, currentStatus, "Visa application has already been rejected.");
         }
 
-        if (normStatus != "operator work complete")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing")
         {
-            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be rejected after Operator Work Complete (current: {booking.ProcessingStatus}).");
+            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be rejected after Operator Work Complete or while Govt Portal Processing (current: {booking.ProcessingStatus}).");
         }
 
         booking.ProcessingStatus = "Reject Pending";
@@ -1511,6 +1587,231 @@ END CATCH;
             booking.DocumentNumber,
             booking.ProcessingStatus,
             "Visa marked Reject Pending. Accounts Portal will finalize settlement and rejection letter."
+        );
+    }
+
+    public async Task<UpdateVisaPayableAmountResult> UpdateVisaPayableAmountAsync(long id, decimal newPayable, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications
+            .Include(v => v.Applicants)
+            .FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null)
+        {
+            return new UpdateVisaPayableAmountResult(false, id, 0m, 0m, 0m, 0m, "none");
+        }
+
+        var oldPayable = booking.PayableAmount;
+        if (newPayable == oldPayable)
+        {
+            return new UpdateVisaPayableAmountResult(true, booking.Id, booking.PayableAmount, booking.Profit, oldPayable, 0m, "none");
+        }
+
+        var diff = oldPayable - newPayable; // > 0 when reduced (credit), < 0 when increased (debit)
+        var delta = Math.Abs(diff);
+        var isDecrease = diff > 0m;
+
+        bool isAgent = string.Equals(booking.ClientType, "agent", StringComparison.OrdinalIgnoreCase) ||
+                       (!booking.HeadId.HasValue && booking.AgentId.HasValue);
+
+        Head? head = null;
+        if (booking.HeadId.HasValue)
+        {
+            head = await _db.Heads.FirstOrDefaultAsync(h => h.Id == booking.HeadId.Value, ct);
+        }
+
+        var paymentMethod = booking.Applicants?
+            .Select(a => a.PaymentMethod)
+            .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m)) ?? string.Empty;
+        bool isCreditOrWallet = paymentMethod.Equals("credit", StringComparison.OrdinalIgnoreCase) ||
+                                paymentMethod.Equals("wallet", StringComparison.OrdinalIgnoreCase);
+
+        var bookingIdStr = booking.Id.ToString();
+        bool hasActiveCreditReceivable = await _db.CreditReceivables
+            .AsNoTracking()
+            .AnyAsync(r =>
+                r.BookingModule == BookingModule.Visa &&
+                (r.BookingId == bookingIdStr || (booking.DocumentNumber != null && r.BookingNumber == booking.DocumentNumber)) &&
+                r.Status != ReceivableStatus.Cancelled,
+                ct);
+
+        var isPaid = !string.IsNullOrWhiteSpace(booking.PaymentStatus) &&
+                     (booking.PaymentStatus.Equals("paid", StringComparison.OrdinalIgnoreCase) ||
+                      booking.PaymentStatus.Equals("success", StringComparison.OrdinalIgnoreCase) ||
+                      booking.PaymentStatus.Equals("verified", StringComparison.OrdinalIgnoreCase) ||
+                      booking.PaymentStatus.Equals("completed", StringComparison.OrdinalIgnoreCase) ||
+                      booking.PaymentStatus.Equals("settled", StringComparison.OrdinalIgnoreCase));
+
+        bool impactsAccountBalance = isCreditOrWallet || isPaid || hasActiveCreditReceivable;
+        var docLabel = !string.IsNullOrWhiteSpace(booking.DocumentNumber) ? booking.DocumentNumber : $"#{booking.Id}";
+        var adjDesc = isDecrease
+            ? $"Payable amount reduced for visa application {docLabel} ({oldPayable:N3} BHD -> {newPayable:N3} BHD). Credit: +{delta:N3} BHD."
+            : $"Payable amount increased for visa application {docLabel} ({oldPayable:N3} BHD -> {newPayable:N3} BHD). Debit: -{delta:N3} BHD.";
+
+        decimal reportedAdjustment = 0m;
+
+        if (head != null)
+        {
+            // Ensure a primary booking ledger row exists so historical + adjustment rows never double-count legacy bookings.
+            bool hasPrimaryBookingLedger = await _db.HeadLedgers
+                .AsNoTracking()
+                .AnyAsync(l =>
+                    l.HeadId == head.Id &&
+                    l.ServiceId == booking.Id &&
+                    l.ServiceType != null &&
+                    (l.ServiceType.ToLower() == "visa" ||
+                     l.ServiceType.ToLower() == "visas" ||
+                     l.ServiceType.ToLower() == "visa_application"),
+                    ct);
+
+            if (!hasPrimaryBookingLedger)
+            {
+                _db.HeadLedgers.Add(new HeadLedger
+                {
+                    HeadId = head.Id,
+                    ServiceType = "Visa",
+                    ServiceId = booking.Id,
+                    Debit = oldPayable,
+                    Credit = 0m,
+                    Description = $"Visa Application #{docLabel}",
+                    CreatedAt = booking.CreatedAt ?? DateTime.UtcNow
+                });
+            }
+
+            _db.HeadLedgers.Add(new HeadLedger
+            {
+                HeadId = head.Id,
+                ServiceType = "visa_application_payable_adjustment",
+                ServiceId = booking.Id,
+                Debit = isDecrease ? 0m : delta,
+                Credit = isDecrease ? delta : 0m,
+                Description = adjDesc,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            if (impactsAccountBalance && _customerAccountCommandService != null)
+            {
+                if (isDecrease)
+                {
+                    await _customerAccountCommandService.ProcessRefundAsync(
+                        head.Id,
+                        delta,
+                        booking.DocumentNumber ?? docLabel,
+                        booking.UserId,
+                        adjDesc,
+                        ct: ct);
+                    reportedAdjustment = delta;
+                }
+                else
+                {
+                    var (_, receivableCreated) = await _customerAccountCommandService.ProcessBookingChargeIncreaseAsync(
+                        head.Id,
+                        HeadType.Customer,
+                        delta,
+                        bookingIdStr,
+                        booking.DocumentNumber ?? docLabel,
+                        "Visa",
+                        booking.UserId,
+                        booking.UserId,
+                        adjDesc,
+                        ct: ct);
+
+                    if (!isCreditOrWallet && isPaid && receivableCreated > 0m)
+                    {
+                        booking.PaymentStatus = "partially_paid";
+                    }
+                    reportedAdjustment = -delta;
+                }
+            }
+        }
+        else if (isAgent && booking.AgentId.HasValue && _agentsApiClient != null && impactsAccountBalance)
+        {
+            try
+            {
+                if (isDecrease)
+                {
+                    await _agentsApiClient.CreditAgentWalletAsync(booking.AgentId.Value, delta, adjDesc, ct);
+                    reportedAdjustment = delta;
+                }
+                else
+                {
+                    await _agentsApiClient.DebitAgentWalletAsync(booking.AgentId.Value, delta, adjDesc, ct);
+                    reportedAdjustment = -delta;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[AGENT WALLET ERROR] Failed to adjust agent wallet on payable edit: {ex.Message}");
+            }
+        }
+
+        booking.PayableAmount = newPayable;
+        booking.Profit = booking.PayableAmount - booking.ExpectedSupplierCost;
+
+        if (booking.Applicants != null && booking.Applicants.Count > 0)
+        {
+            var perApplicant = newPayable / booking.Applicants.Count;
+            foreach (var app in booking.Applicants)
+            {
+                app.PayableAmount = perApplicant;
+                app.Profit = app.PayableAmount - app.ExpectedSupplierCost;
+            }
+        }
+
+        booking.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        if (_profitService != null)
+        {
+            try
+            {
+                await _profitService.FinalizeOrUpdateProfitAsync("Visa", bookingIdStr, ct);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[PROFIT SYNC ERROR] Failed to recalculate profit for visa {booking.Id}: {ex.Message}");
+            }
+        }
+
+        if (head != null)
+        {
+            if (_ledgerNotificationService != null)
+            {
+                await _ledgerNotificationService.PublishLedgerChangedAsync(
+                    referenceType: ReferenceTypes.Visa,
+                    referenceId: bookingIdStr,
+                    headId: head.Id,
+                    cancellationToken: ct);
+            }
+
+            if (impactsAccountBalance && _walletNotificationService != null)
+            {
+                await _walletNotificationService.PublishWalletChangedAsync(
+                    referenceType: ReferenceTypes.Visa,
+                    referenceId: bookingIdStr,
+                    ownerId: head.Id,
+                    ownerType: head.Type,
+                    cancellationToken: ct);
+            }
+
+            if (_outstandingNotificationService != null)
+            {
+                await _outstandingNotificationService.PublishOutstandingChangedAsync(
+                    referenceType: ReferenceTypes.Visa,
+                    referenceId: bookingIdStr,
+                    ownerId: head.Id,
+                    ownerType: "customer",
+                    cancellationToken: ct);
+            }
+        }
+
+        return new UpdateVisaPayableAmountResult(
+            true,
+            booking.Id,
+            booking.PayableAmount,
+            booking.Profit,
+            oldPayable,
+            reportedAdjustment,
+            isDecrease ? "credit" : "debit"
         );
     }
 }

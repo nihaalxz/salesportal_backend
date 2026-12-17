@@ -12,4 +12,16 @@ public interface ICustomerAccountService
     Task ProcessRefundAsync(long headId, decimal refundAmount, string bookingNumber, long createdBy, string remarks, string? correlationId = null, CancellationToken ct = default);
     Task ProcessCreditNoteAsync(long headId, long receivableId, decimal amount, string reason, long approvedBy, string? correlationId = null, CancellationToken ct = default);
     Task ProcessAdjustmentAsync(long headId, decimal amount, string reason, long createdBy, string? correlationId = null, CancellationToken ct = default);
+    Task<(decimal BalanceApplied, decimal ReceivableCreated)> ProcessBookingChargeIncreaseAsync(
+        long headId,
+        TexasPortal.Domain.Enums.HeadType headType,
+        decimal additionalAmount,
+        string bookingId,
+        string bookingNumber,
+        string bookingModule,
+        long salesmanId,
+        long createdBy,
+        string remarks,
+        string? correlationId = null,
+        CancellationToken ct = default);
 }

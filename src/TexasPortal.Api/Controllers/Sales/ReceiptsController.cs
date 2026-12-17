@@ -48,6 +48,8 @@ public sealed class ReceiptsController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 10,
         [FromQuery] string? searchTerm = null,
+        [FromQuery] long? headId = null,
+        [FromQuery] long? agentId = null,
         CancellationToken ct = default)
     {
         if (!_currentUser.IsAuthenticated || _currentUser.UserId is not { } userId)
@@ -56,7 +58,7 @@ public sealed class ReceiptsController : ControllerBase
         if (page < 1) return BadRequest("page must be >= 1");
         if (pageSize is < 1 or > 1000) return BadRequest("pageSize must be between 1 and 1000");
 
-        var query = new ReceiptsListQuery(page, pageSize, searchTerm);
+        var query = new ReceiptsListQuery(page, pageSize, searchTerm, headId, agentId);
         var result = await _salesReadService.GetReceiptsAsync(userId, query, ct);
         return Ok(result);
     }

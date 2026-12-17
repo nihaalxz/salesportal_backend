@@ -1245,9 +1245,9 @@ public sealed class InternalOperationsController : ControllerBase
 
         var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
         var isAlreadyApproved = normStatus == "approved";
-        if (normStatus != "operator work complete" && !isAlreadyApproved)
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && !isAlreadyApproved)
         {
-            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete or while Govt Portal Processing (current: {booking.ProcessingStatus})." });
         }
 
         var path = await SaveFileAsync(request.VisaDocument, "visa_documents", ct);
@@ -1311,6 +1311,18 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(new { success = true, id = booking.Id, visaDocument = booking.VisaDocument });
     }
 
+    [HttpPost("sales-visa/applications/{id:long}/govt-portal-processing")]
+    public async Task<IActionResult> MarkVisaGovtPortalProcessing(long id, [FromBody] MarkVisaGovtPortalProcessingInternalRequest? request, CancellationToken ct)
+    {
+        var result = await _writeService.MarkVisaGovtPortalProcessingAsync(id, request?.ProcessedBy ?? 0, ct);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode > 0 ? result.StatusCode : 400, new { message = result.Message });
+        }
+
+        return Ok(result);
+    }
+
     [HttpPost("sales-visa/applications/{id:long}/reject-pending")]
     public async Task<IActionResult> MarkVisaRejectPending(long id, [FromBody] MarkVisaRejectPendingInternalRequest? request, CancellationToken ct)
     {
@@ -1337,9 +1349,9 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normStatus = (existing.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "reject pending" && normStatus != "rejected")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "reject pending" && normStatus != "rejected")
         {
-            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete or while Reject Pending (current: {existing.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete, while Govt Portal Processing, or while Reject Pending (current: {existing.ProcessingStatus})." });
         }
 
         ApplicationFile? rejectionDoc = null;
@@ -1401,129 +1413,17 @@ public sealed class InternalOperationsController : ControllerBase
         var amount = request.PayableAmount ?? request.Payable_Amount;
         if (!amount.HasValue || amount.Value < 0) return BadRequest("Payable amount cannot be negative.");
 
-        var booking = await _db.SalesVisaApplications
-            .Include(v => v.Applicants)
-            .FirstOrDefaultAsync(x => x.Id == id, ct);
-        if (booking == null) return NotFound("Visa application not found.");
+        var result = await _writeService.UpdateVisaPayableAmountAsync(id, amount.Value, ct);
+        if (!result.Found) return NotFound("Visa application not found.");
 
-        var oldPayable = booking.PayableAmount;
-        var newPayable = amount.Value;
-        var diff = oldPayable - newPayable;
-
-        bool isAgent = string.Equals(booking.ClientType, "agent", StringComparison.OrdinalIgnoreCase) ||
-                       (!booking.HeadId.HasValue && booking.AgentId.HasValue);
-
-        Head? head = null;
-        if (booking.HeadId.HasValue)
+        return Ok(new
         {
-            head = await _db.Heads.FirstOrDefaultAsync(h => h.Id == booking.HeadId.Value, ct);
-        }
-
-        var customerAccountCommandService = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Accounts.ICustomerAccountCommandService>();
-        var ledgerNotificationService = HttpContext.RequestServices.GetService<TexasPortal.Application.Common.Interfaces.ILedgerNotificationService>();
-        var walletNotificationService = HttpContext.RequestServices.GetService<TexasPortal.Application.Common.Interfaces.IWalletNotificationService>();
-        var outstandingNotificationService = HttpContext.RequestServices.GetService<TexasPortal.Application.Common.Interfaces.IOutstandingNotificationService>();
-        var agentsApiClient = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Queries.IAgentsApiClient>();
-
-        var isPaid = !string.IsNullOrWhiteSpace(booking.PaymentStatus) &&
-                     (booking.PaymentStatus.Equals("paid", StringComparison.OrdinalIgnoreCase) ||
-                      booking.PaymentStatus.Equals("success", StringComparison.OrdinalIgnoreCase) ||
-                      booking.PaymentStatus.Equals("verified", StringComparison.OrdinalIgnoreCase) ||
-                      booking.PaymentStatus.Equals("completed", StringComparison.OrdinalIgnoreCase));
-
-        // If reduced on a paid/verified booking, refund difference to Head / Agent
-        if (diff > 0m && isPaid)
-        {
-            if (head != null && customerAccountCommandService != null)
-            {
-                await customerAccountCommandService.ProcessRefundAsync(
-                    head.Id,
-                    diff,
-                    booking.DocumentNumber,
-                    1,
-                    $"Refund for visa application {booking.DocumentNumber} payable amount adjustment from {oldPayable:N3} BHD to {newPayable:N3} BHD. Credit: +{diff:N3} BHD.",
-                    ct: ct);
-
-                var ledger = new HeadLedger
-                {
-                    HeadId = head.Id,
-                    ServiceType = "visa_application_payable_adjustment",
-                    ServiceId = booking.Id,
-                    Debit = 0m,
-                    Credit = diff,
-                    Description = $"Payable amount adjusted for visa application {booking.DocumentNumber}. Reduced from {oldPayable:N3} BHD to {newPayable:N3} BHD. Credit: +{diff:N3} BHD.",
-                    CreatedAt = DateTime.UtcNow
-                };
-                _db.HeadLedgers.Add(ledger);
-
-                if (ledgerNotificationService != null)
-                {
-                    await ledgerNotificationService.PublishLedgerChangedAsync(
-                        referenceType: TexasPortal.Contracts.Notifications.ReferenceTypes.Visa,
-                        referenceId: booking.Id.ToString(),
-                        headId: head.Id,
-                        cancellationToken: ct);
-                }
-
-                if (walletNotificationService != null)
-                {
-                    await walletNotificationService.PublishWalletChangedAsync(
-                        referenceType: TexasPortal.Contracts.Notifications.ReferenceTypes.Visa,
-                        referenceId: booking.Id.ToString(),
-                        ownerId: head.Id,
-                        ownerType: head.Type,
-                        cancellationToken: ct);
-                }
-
-                if (outstandingNotificationService != null)
-                {
-                    await outstandingNotificationService.PublishOutstandingChangedAsync(
-                        referenceType: TexasPortal.Contracts.Notifications.ReferenceTypes.Visa,
-                        referenceId: booking.Id.ToString(),
-                        ownerId: head.Id,
-                        ownerType: "customer",
-                        cancellationToken: ct);
-                }
-            }
-            else if (isAgent && booking.AgentId.HasValue && agentsApiClient != null)
-            {
-                try
-                {
-                    await agentsApiClient.CreditAgentWalletAsync(
-                        booking.AgentId.Value,
-                        diff,
-                        $"Refund for visa application {booking.DocumentNumber} payable amount adjustment from {oldPayable:N3} BHD to {newPayable:N3} BHD. Credit: +{diff:N3} BHD.",
-                        ct);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[AGENT WALLET ERROR] Failed to credit agent wallet: {ex.Message}");
-                }
-            }
-        }
-
-        booking.PayableAmount = newPayable;
-        booking.Profit = booking.PayableAmount - booking.ExpectedSupplierCost;
-
-        if (booking.Applicants != null && booking.Applicants.Count > 0)
-        {
-            var perApplicant = newPayable / booking.Applicants.Count;
-            foreach (var app in booking.Applicants)
-            {
-                app.PayableAmount = perApplicant;
-                app.Profit = app.PayableAmount - app.ExpectedSupplierCost;
-            }
-        }
-
-        booking.UpdatedAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync(ct);
-
-        return Ok(new { 
-            booking.Id, 
-            booking.PayableAmount, 
-            booking.Profit, 
-            OldPayableAmount = oldPayable, 
-            BalanceAdjustment = diff > 0m && isPaid ? diff : 0m 
+            result.Id,
+            result.PayableAmount,
+            result.Profit,
+            result.OldPayableAmount,
+            result.BalanceAdjustment,
+            result.AdjustmentDirection
         });
     }
 
@@ -2814,6 +2714,83 @@ public sealed class InternalOperationsController : ControllerBase
                         response.Add(new BatchDocNumberResponseItem(item.ServiceType, item.ExternalReference, docNo));
                     else
                         response.Add(new BatchDocNumberResponseItem(item.ServiceType, item.ExternalReference, item.ExternalReference));
+                }
+            }
+        }
+
+        return Ok(response);
+    }
+
+    [HttpPost("batch-processing-statuses")]
+    public async Task<IActionResult> GetBatchProcessingStatuses([FromBody] List<BatchProcessingStatusLookupItem>? items, CancellationToken ct)
+    {
+        if (items == null || items.Count == 0)
+            return Ok(new List<BatchProcessingStatusResponseItem>());
+
+        var response = new List<BatchProcessingStatusResponseItem>();
+
+        var grouped = items
+            .Where(i => i.EntityId > 0 && !string.IsNullOrWhiteSpace(i.ServiceType))
+            .GroupBy(i => i.ServiceType.Trim().ToLowerInvariant() switch
+            {
+                "visa" or "visas" or "visa_application" => "Visa",
+                "vfs" or "vfs_appointment" or "vfs_appointments" => "VFS",
+                "holiday" or "holidays" or "holiday_package" or "holiday_packages" => "Holiday",
+                _ => string.Empty
+            })
+            .Where(g => !string.IsNullOrEmpty(g.Key));
+
+        foreach (var g in grouped)
+        {
+            var ids = g.Select(x => x.EntityId).Distinct().ToList();
+            if (ids.Count == 0) continue;
+
+            if (g.Key == "Visa")
+            {
+                var rows = await _db.SalesVisaApplications
+                    .AsNoTracking()
+                    .Where(x => ids.Contains(x.Id))
+                    .Select(x => new { x.Id, x.ProcessingStatus, x.ApprovalNote, x.VisaDocument, x.OperationClosed })
+                    .ToDictionaryAsync(x => x.Id, ct);
+
+                foreach (var item in g)
+                {
+                    if (!rows.TryGetValue(item.EntityId, out var row)) continue;
+                    var effectiveStatus = row.ProcessingStatus;
+                    if (string.Equals(effectiveStatus, "under review", StringComparison.OrdinalIgnoreCase) &&
+                        (!string.IsNullOrWhiteSpace(row.ApprovalNote) || !string.IsNullOrWhiteSpace(row.VisaDocument)))
+                    {
+                        effectiveStatus = "approved";
+                    }
+                    response.Add(new BatchProcessingStatusResponseItem(item.ServiceType, item.EntityId, effectiveStatus, row.OperationClosed));
+                }
+            }
+            else if (g.Key == "VFS")
+            {
+                var rows = await _db.VfsAppointments
+                    .AsNoTracking()
+                    .Where(x => x.DeletedAt == null && ids.Contains(x.Id))
+                    .Select(x => new { x.Id, x.ProcessingStatus, x.OperationClosed })
+                    .ToDictionaryAsync(x => x.Id, ct);
+
+                foreach (var item in g)
+                {
+                    if (!rows.TryGetValue(item.EntityId, out var row)) continue;
+                    response.Add(new BatchProcessingStatusResponseItem(item.ServiceType, item.EntityId, row.ProcessingStatus, row.OperationClosed));
+                }
+            }
+            else if (g.Key == "Holiday")
+            {
+                var rows = await _db.HolidayPackages
+                    .AsNoTracking()
+                    .Where(x => x.DeletedAt == null && ids.Contains(x.Id))
+                    .Select(x => new { x.Id, x.ProcessingStatus, x.OperationClosed })
+                    .ToDictionaryAsync(x => x.Id, ct);
+
+                foreach (var item in g)
+                {
+                    if (!rows.TryGetValue(item.EntityId, out var row)) continue;
+                    response.Add(new BatchProcessingStatusResponseItem(item.ServiceType, item.EntityId, row.ProcessingStatus, row.OperationClosed));
                 }
             }
         }
