@@ -2954,6 +2954,10 @@ public sealed class OperationsReadService : IOperationsReadService
         {
             q = q.Where(h => h.Wallet < 0);
         }
+        else if (normalizedBalance is "nonzero" or "non-zero" or "exclude-zero" or "excludezero")
+        {
+            q = q.Where(h => h.Wallet != 0);
+        }
         else if (normalizedBalance == "zero")
         {
             q = q.Where(h => h.Wallet == 0);
