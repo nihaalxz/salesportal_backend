@@ -271,6 +271,8 @@ public sealed class InternalOperationsController : ControllerBase
         [FromQuery] string? sortBy = null,
         [FromQuery] string? sortOrder = null,
         [FromQuery] string? balanceFilter = null,
+        [FromQuery] DateTime? startDate = null,
+        [FromQuery] DateTime? endDate = null,
         CancellationToken ct = default)
     {
         if (!salesmanId.HasValue && long.TryParse(Request.Query["salesmanId"], out var qsId))
@@ -279,7 +281,7 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         if (page < 1 || pageSize is < 1 or > 5000) return BadRequest("Invalid paging parameters.");
-        var result = await _readService.GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, ct);
+        var result = await _readService.GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, startDate, endDate, ct);
         return Ok(result);
     }
 
@@ -288,6 +290,8 @@ public sealed class InternalOperationsController : ControllerBase
     [ProducesResponseType(401)]
     public async Task<IActionResult> GetHeadsSummary(
         long? salesmanId = null,
+        [FromQuery] DateTime? startDate = null,
+        [FromQuery] DateTime? endDate = null,
         CancellationToken ct = default)
     {
         if (!salesmanId.HasValue && long.TryParse(Request.Query["salesmanId"], out var qsId))
@@ -295,7 +299,7 @@ public sealed class InternalOperationsController : ControllerBase
             salesmanId = qsId;
         }
 
-        var result = await _readService.GetHeadsSummaryAsync(salesmanId, ct);
+        var result = await _readService.GetHeadsSummaryAsync(salesmanId, startDate, endDate, ct);
         return Ok(result);
     }
 
@@ -2751,7 +2755,18 @@ public sealed class InternalOperationsController : ControllerBase
                 var rows = await _db.SalesVisaApplications
                     .AsNoTracking()
                     .Where(x => ids.Contains(x.Id))
-                    .Select(x => new { x.Id, x.ProcessingStatus, x.ApprovalNote, x.VisaDocument, x.OperationClosed })
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.ProcessingStatus,
+                        x.ApprovalNote,
+                        x.VisaDocument,
+                        x.OperationClosed,
+                        PassportNumbers = x.Applicants
+                            .Where(a => !string.IsNullOrWhiteSpace(a.PassportNo))
+                            .Select(a => a.PassportNo!)
+                            .ToList()
+                    })
                     .ToDictionaryAsync(x => x.Id, ct);
 
                 foreach (var item in g)
@@ -2763,7 +2778,10 @@ public sealed class InternalOperationsController : ControllerBase
                     {
                         effectiveStatus = "approved";
                     }
-                    response.Add(new BatchProcessingStatusResponseItem(item.ServiceType, item.EntityId, effectiveStatus, row.OperationClosed));
+                    var passportNo = row.PassportNumbers.Count > 0
+                        ? string.Join(", ", row.PassportNumbers.Select(p => p.Trim()).Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+                        : null;
+                    response.Add(new BatchProcessingStatusResponseItem(item.ServiceType, item.EntityId, effectiveStatus, row.OperationClosed, string.IsNullOrWhiteSpace(passportNo) ? null : passportNo));
                 }
             }
             else if (g.Key == "VFS")
@@ -2797,6 +2815,24 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         return Ok(response);
+    }
+
+    [HttpGet("visas/search-ids-by-passport")]
+    public async Task<IActionResult> SearchVisaIdsByPassport([FromQuery] string? query, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return Ok(new List<long>());
+
+        var term = query.Trim().ToLowerInvariant();
+        var ids = await _db.SalesVisaApplicants
+            .AsNoTracking()
+            .Where(a => a.PassportNo != null && a.PassportNo.ToLower().Contains(term))
+            .Select(a => a.SalesVisaApplicationId)
+            .Distinct()
+            .Take(200)
+            .ToListAsync(ct);
+
+        return Ok(ids);
     }
 
     [HttpPost("bookings/{serviceType}/{id:long}/processing-status")]

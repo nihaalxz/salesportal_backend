@@ -371,6 +371,15 @@ namespace TexasPortal.UnitTests.Sales
             // All 7 owned & non-deleted services returned sorted descending by CreatedAt
             var page1 = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 4));
             Assert.Equal(7, page1.TotalCount);
+            Assert.NotNull(page1.ServiceCounts);
+            Assert.Equal(7, page1.ServiceCounts!["all"]);
+            Assert.Equal(1, page1.ServiceCounts["flights"]);
+            Assert.Equal(1, page1.ServiceCounts["hotels"]);
+            Assert.Equal(1, page1.ServiceCounts["visas"]);
+            Assert.Equal(1, page1.ServiceCounts["vfs"]);
+            Assert.Equal(1, page1.ServiceCounts["holidays"]);
+            Assert.Equal(1, page1.ServiceCounts["transport"]);
+            Assert.Equal(1, page1.ServiceCounts["other-services"]);
             Assert.Equal(4, page1.Items.Count);
             Assert.Equal(new[] { "TXSOTHR001", "TXSTRANS001", "TXSHOL001", "TXSVFS001" }, page1.Items.Select(x => x.DocumentNumber).ToArray());
 
@@ -378,11 +387,14 @@ namespace TexasPortal.UnitTests.Sales
             Assert.Equal(7, page2.TotalCount);
             Assert.Equal(new[] { "TXSVISA001", "TXSHOTL001", "TXSFLT001" }, page2.Items.Select(x => x.DocumentNumber).ToArray());
 
-            // ServiceType filter
+            // ServiceType filter still preserves full per-service counts under active filters
             var hotelsOnly = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 10, ServiceType: "hotels"));
             var hotel = Assert.Single(hotelsOnly.Items);
             Assert.Equal("TXSHOTL001", hotel.DocumentNumber);
             Assert.Equal("hotels", hotel.ServiceType);
+            Assert.NotNull(hotelsOnly.ServiceCounts);
+            Assert.Equal(7, hotelsOnly.ServiceCounts!["all"]);
+            Assert.Equal(1, hotelsOnly.ServiceCounts["hotels"]);
 
             // SearchTerm filter across services
             var searchRes = await service.GetAllBookingsAsync(200, new AllBookingsListQuery(Page: 1, PageSize: 10, SearchTerm: "Georgia"));

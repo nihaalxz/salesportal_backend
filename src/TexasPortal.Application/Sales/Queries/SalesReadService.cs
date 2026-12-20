@@ -1552,6 +1552,7 @@ public sealed class SalesReadService : ISalesReadService
                 CreatedBy = x.CreatedBy,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Prefix = x.Prefix,
                 Name = x.Name,
@@ -1630,6 +1631,7 @@ public sealed class SalesReadService : ISalesReadService
                 UserId = x.UserId,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Agent = x.Agent,
                 AgentId = x.AgentId,
@@ -1698,6 +1700,7 @@ public sealed class SalesReadService : ISalesReadService
                 UserId = x.UserId,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Agent = x.Agent,
                 AgentId = x.AgentId,
@@ -1772,6 +1775,7 @@ public sealed class SalesReadService : ISalesReadService
                 AgentId = x.AgentId,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ProcessingStatus = x.ProcessingStatus,
                 IsDealClosed = x.IsDealClosed,
                 OperationClosed = x.OperationClosed,
@@ -1897,6 +1901,7 @@ public sealed class SalesReadService : ISalesReadService
                 AgentId = result.AgentId,
                 HeadId = result.HeadId,
                 HeadName = result.HeadName,
+                HeadEmail = result.HeadEmail,
                 IsDealClosed = result.IsDealClosed,
                 OperationClosed = result.OperationClosed,
                 ProcessingStatus = result.ProcessingStatus,
@@ -1949,6 +1954,7 @@ public sealed class SalesReadService : ISalesReadService
                 CreatedBy = x.CreatedBy,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Agent = x.Agent,
                 AgentId = x.AgentId,
@@ -2017,6 +2023,7 @@ public sealed class SalesReadService : ISalesReadService
                 CreatedBy = x.CreatedBy,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Agent = x.Agent,
                 AgentId = x.AgentId,
@@ -2094,6 +2101,7 @@ public sealed class SalesReadService : ISalesReadService
                 CreatedBy = x.CreatedBy,
                 HeadId = x.HeadId,
                 HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : x.Agent,
+                HeadEmail = x.Head != null ? x.Head.Email : null,
                 ClientType = x.ClientType,
                 Agent = x.Agent,
                 AgentId = x.AgentId,
@@ -3130,78 +3138,76 @@ public sealed class SalesReadService : ISalesReadService
         var headIdFilter = query.HeadId;
         var agentIdFilter = query.AgentId;
 
-        var totalCount = 0;
+        var serviceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<(string ServiceType, long Id, DateTime? CreatedAt)>();
 
         bool Include(string serviceKey) => normalizedService == null || normalizedService == serviceKey;
 
         // 1. Flights
-        IQueryable<TexasPortal.Domain.Entities.FlightBooking>? flightQuery = null;
+        var flightQuery = _db.FlightBookings.AsNoTracking().Where(x => x.UserId == userId);
+        if (query.IsDealClosed.HasValue) flightQuery = flightQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") flightQuery = flightQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") flightQuery = flightQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) flightQuery = flightQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) flightQuery = flightQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            flightQuery = flightQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.FromLocation != null && EF.Functions.Like(x.FromLocation, $"%{tok}%")) ||
+                (x.ToLocation != null && EF.Functions.Like(x.ToLocation, $"%{tok}%")) ||
+                (x.AirlineCompany != null && EF.Functions.Like(x.AirlineCompany, $"%{tok}%")) ||
+                (x.TicketPnr != null && EF.Functions.Like(x.TicketPnr, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                )) ||
+                x.Passengers.Any(p => p.PassengerName != null && EF.Functions.Like(p.PassengerName, $"%{tok}%"))
+            );
+        }
+        serviceCounts["flights"] = await flightQuery.CountAsync(ct);
         if (Include("flights"))
         {
-            flightQuery = _db.FlightBookings.AsNoTracking().Where(x => x.UserId == userId);
-            if (query.IsDealClosed.HasValue) flightQuery = flightQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) flightQuery = flightQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") flightQuery = flightQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") flightQuery = flightQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) flightQuery = flightQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) flightQuery = flightQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) flightQuery = flightQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                flightQuery = flightQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.FromLocation != null && EF.Functions.Like(x.FromLocation, $"%{tok}%")) ||
-                    (x.ToLocation != null && EF.Functions.Like(x.ToLocation, $"%{tok}%")) ||
-                    (x.AirlineCompany != null && EF.Functions.Like(x.AirlineCompany, $"%{tok}%")) ||
-                    (x.TicketPnr != null && EF.Functions.Like(x.TicketPnr, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    )) ||
-                    x.Passengers.Any(p => p.PassengerName != null && EF.Functions.Like(p.PassengerName, $"%{tok}%"))
-                );
-            }
-            totalCount += await flightQuery.CountAsync(ct);
             var topFlights = await flightQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topFlights.Select(x => ("flights", x.Id, x.CreatedAt)));
         }
 
         // 2. Hotels
-        IQueryable<TexasPortal.Domain.Entities.HotelBooking>? hotelQuery = null;
+        var hotelQuery = _db.HotelBookings.AsNoTracking().Where(x => x.UserId == userId);
+        if (query.IsDealClosed.HasValue) hotelQuery = hotelQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") hotelQuery = hotelQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") hotelQuery = hotelQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) hotelQuery = hotelQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) hotelQuery = hotelQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            hotelQuery = hotelQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.GuestName != null && EF.Functions.Like(x.GuestName, $"%{tok}%")) ||
+                (x.HotelName != null && EF.Functions.Like(x.HotelName, $"%{tok}%")) ||
+                (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                ))
+            );
+        }
+        serviceCounts["hotels"] = await hotelQuery.CountAsync(ct);
         if (Include("hotels"))
         {
-            hotelQuery = _db.HotelBookings.AsNoTracking().Where(x => x.UserId == userId);
-            if (query.IsDealClosed.HasValue) hotelQuery = hotelQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) hotelQuery = hotelQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") hotelQuery = hotelQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") hotelQuery = hotelQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) hotelQuery = hotelQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) hotelQuery = hotelQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) hotelQuery = hotelQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                hotelQuery = hotelQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.GuestName != null && EF.Functions.Like(x.GuestName, $"%{tok}%")) ||
-                    (x.HotelName != null && EF.Functions.Like(x.HotelName, $"%{tok}%")) ||
-                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    ))
-                );
-            }
-            totalCount += await hotelQuery.CountAsync(ct);
             var topHotels = await hotelQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topHotels.Select(x => ("hotels", x.Id, x.CreatedAt)));
@@ -3210,195 +3216,209 @@ public sealed class SalesReadService : ISalesReadService
         // 3. Visas
         var countryMap = new Dictionary<long, string>();
         List<VisaCountryMasterResponse>? visaCountries = null;
+        if (_agentsApiClient != null && (Include("visas") || tokens.Length > 0))
+        {
+            try
+            {
+                visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
+                if (visaCountries != null)
+                {
+                    foreach (var c in visaCountries) countryMap[c.Id] = c.Name;
+                }
+            }
+            catch { }
+        }
+
+        var visaQuery = _db.SalesVisaApplications.AsNoTracking().Where(x => x.UserId == userId);
+        if (query.IsDealClosed.HasValue) visaQuery = visaQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") visaQuery = visaQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") visaQuery = visaQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) visaQuery = visaQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) visaQuery = visaQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            var matchingCountryIds = visaCountries?
+                .Where(c => c.Name.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                .Select(c => (int)c.Id)
+                .ToList() ?? new List<int>();
+
+            visaQuery = visaQuery.Where(x =>
+                (matchingCountryIds.Count > 0 && matchingCountryIds.Contains(x.CountryId)) ||
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.VisaPackName != null && EF.Functions.Like(x.VisaPackName, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                )) ||
+                x.Applicants.Any(a =>
+                    (a.FName != null && EF.Functions.Like(a.FName, $"%{tok}%")) ||
+                    (a.LName != null && EF.Functions.Like(a.LName, $"%{tok}%")) ||
+                    (a.PassportNo != null && EF.Functions.Like(a.PassportNo, $"%{tok}%"))
+                )
+            );
+        }
+        serviceCounts["visas"] = await visaQuery.CountAsync(ct);
         if (Include("visas"))
         {
-            if (_agentsApiClient != null)
-            {
-                try
-                {
-                    visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
-                    if (visaCountries != null)
-                    {
-                        foreach (var c in visaCountries) countryMap[c.Id] = c.Name;
-                    }
-                }
-                catch { }
-            }
-
-            var visaQuery = _db.SalesVisaApplications.AsNoTracking().Where(x => x.UserId == userId);
-            if (query.IsDealClosed.HasValue) visaQuery = visaQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) visaQuery = visaQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") visaQuery = visaQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") visaQuery = visaQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) visaQuery = visaQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) visaQuery = visaQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) visaQuery = visaQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                var matchingCountryIds = visaCountries?
-                    .Where(c => c.Name.Contains(tok, StringComparison.OrdinalIgnoreCase))
-                    .Select(c => (int)c.Id)
-                    .ToList() ?? new List<int>();
-
-                visaQuery = visaQuery.Where(x =>
-                    (matchingCountryIds.Count > 0 && matchingCountryIds.Contains(x.CountryId)) ||
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.VisaPackName != null && EF.Functions.Like(x.VisaPackName, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    )) ||
-                    x.Applicants.Any(a =>
-                        (a.FName != null && EF.Functions.Like(a.FName, $"%{tok}%")) ||
-                        (a.LName != null && EF.Functions.Like(a.LName, $"%{tok}%")) ||
-                        (a.PassportNo != null && EF.Functions.Like(a.PassportNo, $"%{tok}%"))
-                    )
-                );
-            }
-            totalCount += await visaQuery.CountAsync(ct);
             var topVisas = await visaQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topVisas.Select(x => ("visas", x.Id, x.CreatedAt)));
         }
 
         // 4. VFS
+        var vfsQuery = _db.VfsAppointments.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+        if (query.IsDealClosed.HasValue) vfsQuery = vfsQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") vfsQuery = vfsQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") vfsQuery = vfsQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) vfsQuery = vfsQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) vfsQuery = vfsQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            vfsQuery = vfsQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                (x.VisaType != null && EF.Functions.Like(x.VisaType, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                ))
+            );
+        }
+        serviceCounts["vfs"] = await vfsQuery.CountAsync(ct);
         if (Include("vfs"))
         {
-            var vfsQuery = _db.VfsAppointments.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
-            if (query.IsDealClosed.HasValue) vfsQuery = vfsQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) vfsQuery = vfsQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") vfsQuery = vfsQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") vfsQuery = vfsQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) vfsQuery = vfsQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) vfsQuery = vfsQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) vfsQuery = vfsQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                vfsQuery = vfsQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
-                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
-                    (x.VisaType != null && EF.Functions.Like(x.VisaType, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    ))
-                );
-            }
-            totalCount += await vfsQuery.CountAsync(ct);
             var topVfs = await vfsQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topVfs.Select(x => ("vfs", x.Id, (DateTime?)x.CreatedAt)));
         }
 
         // 5. Holidays
+        var holidayQuery = _db.HolidayPackages.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+        if (query.IsDealClosed.HasValue) holidayQuery = holidayQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") holidayQuery = holidayQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") holidayQuery = holidayQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) holidayQuery = holidayQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) holidayQuery = holidayQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            holidayQuery = holidayQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.PassengerName != null && EF.Functions.Like(x.PassengerName, $"%{tok}%")) ||
+                (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                ))
+            );
+        }
+        serviceCounts["holidays"] = await holidayQuery.CountAsync(ct);
         if (Include("holidays"))
         {
-            var holidayQuery = _db.HolidayPackages.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
-            if (query.IsDealClosed.HasValue) holidayQuery = holidayQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) holidayQuery = holidayQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") holidayQuery = holidayQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") holidayQuery = holidayQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) holidayQuery = holidayQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) holidayQuery = holidayQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) holidayQuery = holidayQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                holidayQuery = holidayQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.PassengerName != null && EF.Functions.Like(x.PassengerName, $"%{tok}%")) ||
-                    (x.Country != null && EF.Functions.Like(x.Country, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    ))
-                );
-            }
-            totalCount += await holidayQuery.CountAsync(ct);
             var topHolidays = await holidayQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topHolidays.Select(x => ("holidays", x.Id, (DateTime?)x.CreatedAt)));
         }
 
         // 6. Transportation
+        var transportQuery = _db.Transportations.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+        if (query.IsDealClosed.HasValue) transportQuery = transportQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") transportQuery = transportQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") transportQuery = transportQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) transportQuery = transportQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) transportQuery = transportQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            transportQuery = transportQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                (x.Pickup != null && EF.Functions.Like(x.Pickup, $"%{tok}%")) ||
+                (x.Drop != null && EF.Functions.Like(x.Drop, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                ))
+            );
+        }
+        serviceCounts["transport"] = await transportQuery.CountAsync(ct);
         if (Include("transport"))
         {
-            var transportQuery = _db.Transportations.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
-            if (query.IsDealClosed.HasValue) transportQuery = transportQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) transportQuery = transportQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") transportQuery = transportQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") transportQuery = transportQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) transportQuery = transportQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) transportQuery = transportQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) transportQuery = transportQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                transportQuery = transportQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
-                    (x.Pickup != null && EF.Functions.Like(x.Pickup, $"%{tok}%")) ||
-                    (x.Drop != null && EF.Functions.Like(x.Drop, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    ))
-                );
-            }
-            totalCount += await transportQuery.CountAsync(ct);
             var topTransports = await transportQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topTransports.Select(x => ("transport", x.Id, (DateTime?)x.CreatedAt)));
         }
 
         // 7. Other Services
+        var otherQuery = _db.OtherServices.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
+        if (query.IsDealClosed.HasValue) otherQuery = otherQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
+        if (headIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.HeadId == headIdFilter.Value);
+        if (agentIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.AgentId == agentIdFilter.Value);
+        if (clientTypeFilter == "customer") otherQuery = otherQuery.Where(x => x.HeadId != null);
+        else if (clientTypeFilter == "agent") otherQuery = otherQuery.Where(x => x.AgentId != null);
+        if (paymentFilter != null) otherQuery = otherQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
+        if (processingFilter != null) otherQuery = otherQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
+        if (startUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt >= startUtc.Value);
+        if (endUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt <= endUtc.Value);
+        foreach (var tok in tokens)
+        {
+            otherQuery = otherQuery.Where(x =>
+                (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
+                (x.ServiceName != null && EF.Functions.Like(x.ServiceName, $"%{tok}%")) ||
+                (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
+                (x.Narration != null && EF.Functions.Like(x.Narration, $"%{tok}%")) ||
+                (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
+                (x.Head != null && (
+                    (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
+                    (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
+                    (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
+                ))
+            );
+        }
+        serviceCounts["other-services"] = await otherQuery.CountAsync(ct);
         if (Include("other-services"))
         {
-            var otherQuery = _db.OtherServices.AsNoTracking().Where(x => x.CreatedBy == userId && x.DeletedAt == null);
-            if (query.IsDealClosed.HasValue) otherQuery = otherQuery.Where(x => x.IsDealClosed == query.IsDealClosed.Value);
-            if (headIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.HeadId == headIdFilter.Value);
-            if (agentIdFilter.HasValue) otherQuery = otherQuery.Where(x => x.AgentId == agentIdFilter.Value);
-            if (clientTypeFilter == "customer") otherQuery = otherQuery.Where(x => x.HeadId != null);
-            else if (clientTypeFilter == "agent") otherQuery = otherQuery.Where(x => x.AgentId != null);
-            if (paymentFilter != null) otherQuery = otherQuery.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == paymentFilter);
-            if (processingFilter != null) otherQuery = otherQuery.Where(x => x.ProcessingStatus != null && x.ProcessingStatus.ToLower() == processingFilter);
-            if (startUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt >= startUtc.Value);
-            if (endUtc.HasValue) otherQuery = otherQuery.Where(x => x.CreatedAt <= endUtc.Value);
-            foreach (var tok in tokens)
-            {
-                otherQuery = otherQuery.Where(x =>
-                    (x.DocumentNumber != null && EF.Functions.Like(x.DocumentNumber, $"%{tok}%")) ||
-                    (x.ServiceName != null && EF.Functions.Like(x.ServiceName, $"%{tok}%")) ||
-                    (x.Name != null && EF.Functions.Like(x.Name, $"%{tok}%")) ||
-                    (x.Narration != null && EF.Functions.Like(x.Narration, $"%{tok}%")) ||
-                    (x.Agent != null && EF.Functions.Like(x.Agent, $"%{tok}%")) ||
-                    (x.Head != null && (
-                        (x.Head.FirstName != null && EF.Functions.Like(x.Head.FirstName, $"%{tok}%")) ||
-                        (x.Head.LastName != null && EF.Functions.Like(x.Head.LastName, $"%{tok}%")) ||
-                        (x.Head.MobileNo != null && EF.Functions.Like(x.Head.MobileNo, $"%{tok}%"))
-                    ))
-                );
-            }
-            totalCount += await otherQuery.CountAsync(ct);
             var topOthers = await otherQuery.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Take(takeLimit).Select(x => new { x.Id, x.CreatedAt }).ToListAsync(ct);
             candidates.AddRange(topOthers.Select(x => ("other-services", x.Id, (DateTime?)x.CreatedAt)));
         }
+
+        var allServicesCount =
+            serviceCounts["flights"] +
+            serviceCounts["hotels"] +
+            serviceCounts["visas"] +
+            serviceCounts["vfs"] +
+            serviceCounts["holidays"] +
+            serviceCounts["transport"] +
+            serviceCounts["other-services"];
+        serviceCounts["all"] = allServicesCount;
+
+        var totalCount = normalizedService == null
+            ? allServicesCount
+            : (serviceCounts.TryGetValue(normalizedService, out var filteredCount) ? filteredCount : 0);
 
         var pageSlice = candidates
             .OrderByDescending(c => c.CreatedAt ?? DateTime.MinValue)
@@ -3692,7 +3712,7 @@ public sealed class SalesReadService : ISalesReadService
             .Select(x => x!)
             .ToList();
 
-        return PagedResponse<UnifiedBookingSummaryResponse>.Create(orderedItems, totalCount, page, pageSize);
+        return PagedResponse<UnifiedBookingSummaryResponse>.Create(orderedItems, totalCount, page, pageSize, serviceCounts);
     }
 
     private static string? NormalizeUnifiedServiceType(string? serviceType)

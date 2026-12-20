@@ -87,10 +87,20 @@ public interface IOperationsReadService
     Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
         int page, int pageSize, string? search, string? type, long? salesmanId,
         string? sortBy, string? sortOrder, string? balanceFilter, CancellationToken ct = default)
-        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, ct);
+        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, null, null, ct);
+
+    Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+        int page, int pageSize, string? search, string? type, long? salesmanId,
+        string? sortBy, string? sortOrder, string? balanceFilter,
+        System.DateTime? startDate, System.DateTime? endDate, CancellationToken ct = default)
+        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, ct);
 
     Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(
         long? salesmanId = null, CancellationToken ct = default);
+
+    Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(
+        long? salesmanId, System.DateTime? startDate, System.DateTime? endDate, CancellationToken ct = default)
+        => GetHeadsSummaryAsync(salesmanId, ct);
 
     Task<HeadDetailResponse?> GetHeadByIdAsync(
         long id, string? type = null, CancellationToken ct = default);

@@ -2920,14 +2920,32 @@ public sealed class OperationsReadService : IOperationsReadService
         string? sortBy, string? sortOrder, CancellationToken ct = default)
         => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter: null, ct);
 
-    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+    public Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
         int page, int pageSize, string? search, string? type, long? salesmanId,
         string? sortBy, string? sortOrder, string? balanceFilter, CancellationToken ct = default)
+        => GetHeadsAsync(page, pageSize, search, type, salesmanId, sortBy, sortOrder, balanceFilter, startDate: null, endDate: null, ct);
+
+    public async Task<PagedResponse<HeadSummaryResponse>> GetHeadsAsync(
+        int page, int pageSize, string? search, string? type, long? salesmanId,
+        string? sortBy, string? sortOrder, string? balanceFilter,
+        DateTime? startDate, DateTime? endDate, CancellationToken ct = default)
     {
         var q = _db.Heads.AsNoTracking().Where(h => h.DeletedAt == null);
         if (salesmanId.HasValue && salesmanId.Value > 0)
         {
             q = q.Where(h => h.CreatedBy == salesmanId.Value);
+        }
+
+        if (startDate.HasValue)
+        {
+            var startUtc = DateTime.SpecifyKind(startDate.Value.Date, DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt >= startUtc);
+        }
+
+        if (endDate.HasValue)
+        {
+            var endUtc = DateTime.SpecifyKind(endDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt <= endUtc);
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -3030,12 +3048,27 @@ public sealed class OperationsReadService : IOperationsReadService
         return PagedResponse<HeadSummaryResponse>.Create(items, total, page, pageSize);
     }
 
-    public async Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(long? salesmanId = null, CancellationToken ct = default)
+    public Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(long? salesmanId = null, CancellationToken ct = default)
+        => GetHeadsSummaryAsync(salesmanId, startDate: null, endDate: null, ct);
+
+    public async Task<HeadSummaryStatsResponse> GetHeadsSummaryAsync(long? salesmanId, DateTime? startDate, DateTime? endDate, CancellationToken ct = default)
     {
         var q = _db.Heads.AsNoTracking().Where(h => h.DeletedAt == null);
         if (salesmanId.HasValue && salesmanId.Value > 0)
         {
             q = q.Where(h => h.CreatedBy == salesmanId.Value);
+        }
+
+        if (startDate.HasValue)
+        {
+            var startUtc = DateTime.SpecifyKind(startDate.Value.Date, DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt >= startUtc);
+        }
+
+        if (endDate.HasValue)
+        {
+            var endUtc = DateTime.SpecifyKind(endDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+            q = q.Where(h => h.CreatedAt <= endUtc);
         }
 
         var totalCount = await q.CountAsync(ct);
@@ -3049,6 +3082,16 @@ public sealed class OperationsReadService : IOperationsReadService
         if (salesmanId.HasValue && salesmanId.Value > 0)
         {
             profitQ = profitQ.Where(r => r.SalesmanId == salesmanId.Value);
+        }
+        if (startDate.HasValue)
+        {
+            var startUtc = DateTime.SpecifyKind(startDate.Value.Date, DateTimeKind.Utc);
+            profitQ = profitQ.Where(r => r.BookingCreatedAt >= startUtc);
+        }
+        if (endDate.HasValue)
+        {
+            var endUtc = DateTime.SpecifyKind(endDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+            profitQ = profitQ.Where(r => r.BookingCreatedAt <= endUtc);
         }
         var totalFinalizedProfit = await profitQ.SumAsync(r => (decimal?)r.ProfitAmount, ct) ?? 0m;
 

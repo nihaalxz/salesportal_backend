@@ -218,6 +218,7 @@ public sealed class OtherServiceDetailResponse
     public long CreatedBy { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Prefix { get; init; }
     public string? Name { get; init; }
@@ -270,6 +271,7 @@ public sealed class FlightBookingDetailResponse
     public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Agent { get; init; }
     public long? AgentId { get; init; }
@@ -312,6 +314,7 @@ public sealed class HotelBookingDetailResponse
     public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Agent { get; init; }
     public long? AgentId { get; init; }
@@ -387,6 +390,7 @@ public sealed class VisaApplicationDetailResponse
     public long? AgentId { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string ProcessingStatus { get; init; } = null!;
     public string PaymentStatus { get; init; } = null!;
     public string? VisaDocument { get; init; }
@@ -430,6 +434,7 @@ public sealed class VfsAppointmentDetailResponse
     public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Agent { get; init; }
     public long? AgentId { get; init; }
@@ -474,6 +479,7 @@ public sealed class HolidayPackageDetailResponse
     public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Agent { get; init; }
     public long? AgentId { get; init; }
@@ -523,6 +529,7 @@ public sealed class TransportationDetailResponse
     public string? SalesmanName { get; init; }
     public long? HeadId { get; init; }
     public string? HeadName { get; init; }
+    public string? HeadEmail { get; init; }
     public string? ClientType { get; init; }
     public string? Agent { get; init; }
     public long? AgentId { get; init; }

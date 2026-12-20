@@ -145,7 +145,7 @@ public record SyncSupplierCostRequest(
 public record BatchDocNumberLookupItem(string? ServiceType, string? ExternalReference);
 public record BatchDocNumberResponseItem(string? ServiceType, string? ExternalReference, string? DocumentNumber);
 public record BatchProcessingStatusLookupItem(string ServiceType, long EntityId);
-public record BatchProcessingStatusResponseItem(string ServiceType, long EntityId, string? ProcessingStatus, bool OperationClosed);
+public record BatchProcessingStatusResponseItem(string ServiceType, long EntityId, string? ProcessingStatus, bool OperationClosed, string? PassportNumber = null);
 public record UpdateBookingProcessingStatusInternalRequest(string? Status, bool? IsDealClosed = null, bool? OperationClosed = null, bool? IsOperationClosed = null, string? TargetProcessingStatus = null);
 public record UpdateBookingOperationClosedRequest(bool? OperationClosed = null, bool? IsOperationClosed = null);
 public record DealCancelBookingInternalRequest(long ProcessedByUserId = 0, string? Reason = null, decimal AdditionalDeduction = 0m);
