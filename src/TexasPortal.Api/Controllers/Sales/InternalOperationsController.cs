@@ -58,11 +58,12 @@ public sealed class InternalOperationsController : ControllerBase
         [FromQuery] int page = 1, [FromQuery] int pageSize = 10,
         [FromQuery] string? status = null, [FromQuery] string? search = null,
         [FromQuery] DateTime? startDate = null, [FromQuery] DateTime? endDate = null,
+        [FromQuery] bool? handledByOperationsOnly = null,
         CancellationToken ct = default)
     {
         if (page < 1 || pageSize is < 1 or > 1000) return BadRequest("Invalid paging parameters.");
 
-        var result = await _readService.GetVisaApplicationsAsync(page, pageSize, status, search, startDate, endDate, ct: ct);
+        var result = await _readService.GetVisaApplicationsAsync(page, pageSize, status, search, startDate, endDate, handledByOperationsOnly: handledByOperationsOnly, ct: ct);
         return Ok(result);
     }
 
@@ -512,9 +513,9 @@ public sealed class InternalOperationsController : ControllerBase
     [HttpGet("dashboard/operational-counts")]
     [ProducesResponseType(typeof(TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse), 200)]
     [ProducesResponseType(401)]
-    public async Task<IActionResult> GetOperationalStatusCounts(CancellationToken ct)
+    public async Task<IActionResult> GetOperationalStatusCounts([FromQuery] bool? handledByOperationsOnly = null, CancellationToken ct = default)
     {
-        var result = await _readService.GetOperationalStatusCountsAsync(ct);
+        var result = await _readService.GetOperationalStatusCountsAsync(handledByOperationsOnly, ct);
         return Ok(result);
     }
     // â”€â”€â”€ Salesmen â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -2810,11 +2811,13 @@ public sealed class InternalOperationsController : ControllerBase
             targetClosed = false;
         }
 
-        // Deal lock / unlock requests (deal_closed, unlocked, locked) MUST NOT overwrite the operational processing status!
+        // Deal lock / unlock requests (deal_closed, unlocked, locked) MUST NOT overwrite the operational processing status
+        // unless an explicit TargetProcessingStatus is provided for non-terminal deals on deal close!
         bool shouldUpdateProcessingStatus = !string.IsNullOrWhiteSpace(status)
             && status != "deal_closed"
             && status != "unlocked"
             && status != "locked";
+        var targetProcessingStatus = request.TargetProcessingStatus?.Trim().ToLowerInvariant();
 
         bool oldDealClosed = false;
         string oldStatus = string.Empty;
@@ -2827,9 +2830,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = flight.IsDealClosed;
                 oldStatus = flight.ProcessingStatus ?? string.Empty;
                 flight.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextFlightStatus)
                 {
-                    flight.ProcessingStatus = status;
+                    flight.ProcessingStatus = nextFlightStatus;
                 }
                 flight.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2840,9 +2843,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = hotel.IsDealClosed;
                 oldStatus = hotel.ProcessingStatus ?? string.Empty;
                 hotel.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextHotelStatus)
                 {
-                    hotel.ProcessingStatus = status;
+                    hotel.ProcessingStatus = nextHotelStatus;
                 }
                 hotel.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2853,9 +2856,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = visa.IsDealClosed;
                 oldStatus = visa.ProcessingStatus ?? string.Empty;
                 visa.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextVisaStatus)
                 {
-                    visa.ProcessingStatus = status;
+                    visa.ProcessingStatus = nextVisaStatus;
                 }
                 visa.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2866,9 +2869,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = vfs.IsDealClosed;
                 oldStatus = vfs.ProcessingStatus ?? string.Empty;
                 vfs.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextVfsStatus)
                 {
-                    vfs.ProcessingStatus = status;
+                    vfs.ProcessingStatus = nextVfsStatus;
                 }
                 vfs.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2879,9 +2882,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = holiday.IsDealClosed;
                 oldStatus = holiday.ProcessingStatus ?? string.Empty;
                 holiday.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextHolidayStatus)
                 {
-                    holiday.ProcessingStatus = status;
+                    holiday.ProcessingStatus = nextHolidayStatus;
                 }
                 holiday.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2892,9 +2895,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = transport.IsDealClosed;
                 oldStatus = transport.ProcessingStatus ?? string.Empty;
                 transport.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextTransportStatus)
                 {
-                    transport.ProcessingStatus = status;
+                    transport.ProcessingStatus = nextTransportStatus;
                 }
                 transport.UpdatedAt = DateTime.UtcNow;
                 break;
@@ -2905,9 +2908,9 @@ public sealed class InternalOperationsController : ControllerBase
                 oldDealClosed = other.IsDealClosed;
                 oldStatus = other.ProcessingStatus ?? string.Empty;
                 other.IsDealClosed = targetClosed;
-                if (shouldUpdateProcessingStatus)
+                if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.ResolveUpdatedProcessingStatus(oldStatus, shouldUpdateProcessingStatus, status, targetClosed, targetProcessingStatus) is string nextOtherStatus)
                 {
-                    other.ProcessingStatus = status;
+                    other.ProcessingStatus = nextOtherStatus;
                 }
                 other.UpdatedAt = DateTime.UtcNow;
                 break;

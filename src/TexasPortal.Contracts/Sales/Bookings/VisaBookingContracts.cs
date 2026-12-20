@@ -105,7 +105,8 @@ public sealed record VisaCountryMasterResponse(
     string Name,
     string? Code,
     bool IsActive,
-    int PackagesCount
+    int PackagesCount,
+    bool HandledByOperations = false
 );
 
 public sealed record VisaPackageMasterResponse(

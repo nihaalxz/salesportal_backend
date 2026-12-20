@@ -1576,7 +1576,7 @@ public sealed class OperationsReadService : IOperationsReadService
     }
 
     public async Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(
-        int page, int pageSize, string? status, string? search, DateTime? startDate = null, DateTime? endDate = null, bool? isDealClosed = null, CancellationToken ct = default)
+        int page, int pageSize, string? status, string? search, DateTime? startDate = null, DateTime? endDate = null, bool? isDealClosed = null, bool? handledByOperationsOnly = null, CancellationToken ct = default)
     {
         using var dbCount = _dbContextFactory.CreateDbContext();
         using var dbList = _dbContextFactory.CreateDbContext();
@@ -1637,6 +1637,13 @@ public sealed class OperationsReadService : IOperationsReadService
             }
         }
         catch { }
+
+        if (handledByOperationsOnly == true)
+        {
+            var opsCountryIds = ResolveOperationsHandledCountryIds(visaCountries);
+            qCount = qCount.Where(x => opsCountryIds.Contains(x.CountryId));
+            qList = qList.Where(x => opsCountryIds.Contains(x.CountryId));
+        }
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -3859,8 +3866,24 @@ public sealed class OperationsReadService : IOperationsReadService
         };
     }
 
-    public async Task<TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(CancellationToken ct)
+    public Task<TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(CancellationToken ct)
+        => GetOperationalStatusCountsAsync(handledByOperationsOnly: null, ct);
+
+    public async Task<TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(bool? handledByOperationsOnly, CancellationToken ct)
     {
+        List<int>? opsCountryIds = null;
+        if (handledByOperationsOnly == true)
+        {
+            List<TexasPortal.Contracts.Sales.Bookings.VisaCountryMasterResponse>? visaCountries = null;
+            try
+            {
+                visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
+            }
+            catch { }
+
+            opsCountryIds = ResolveOperationsHandledCountryIds(visaCountries);
+        }
+
         using var dbVisa1 = _dbContextFactory.CreateDbContext();
         using var dbVisa2 = _dbContextFactory.CreateDbContext();
         using var dbVfs1  = _dbContextFactory.CreateDbContext();
@@ -3868,12 +3891,20 @@ public sealed class OperationsReadService : IOperationsReadService
         using var dbHol1  = _dbContextFactory.CreateDbContext();
         using var dbHol2  = _dbContextFactory.CreateDbContext();
 
-        var pendingVisasTask       = dbVisa1.SalesVisaApplications
+        var visaQ1 = dbVisa1.SalesVisaApplications.AsNoTracking();
+        var visaQ2 = dbVisa2.SalesVisaApplications.AsNoTracking();
+        if (opsCountryIds != null)
+        {
+            visaQ1 = visaQ1.Where(x => opsCountryIds.Contains(x.CountryId));
+            visaQ2 = visaQ2.Where(x => opsCountryIds.Contains(x.CountryId));
+        }
+
+        var pendingVisasTask       = visaQ1
             .CountAsync(x => string.IsNullOrWhiteSpace(x.ProcessingStatus) || 
                              x.ProcessingStatus.ToLower() == "pending" || 
                              x.ProcessingStatus.ToLower() == "documents_resubmitted" || 
                              x.ProcessingStatus.ToLower() == "document_update_requested", ct);
-        var underReviewVisasTask   = dbVisa2.SalesVisaApplications
+        var underReviewVisasTask   = visaQ2
             .CountAsync(x => x.ProcessingStatus.ToLower() == "under review" || 
                              x.ProcessingStatus.ToLower() == "processing" || 
                              x.ProcessingStatus.ToLower() == "underreview", ct);
@@ -3911,6 +3942,20 @@ public sealed class OperationsReadService : IOperationsReadService
             PendingHolidaysCount:    pendingHolidaysTask.Result,
             UnderReviewHolidaysCount: underReviewHolidaysTask.Result
         );
+    }
+
+    private static List<int> ResolveOperationsHandledCountryIds(List<TexasPortal.Contracts.Sales.Bookings.VisaCountryMasterResponse>? visaCountries)
+    {
+        if (visaCountries == null || visaCountries.Count == 0)
+        {
+            // Safe fallback if Accounts Visa Master API is temporarily unreachable: preserve Bahrain (#1).
+            return new List<int> { 1 };
+        }
+
+        return visaCountries
+            .Where(c => c.HandledByOperations)
+            .Select(c => (int)c.Id)
+            .ToList();
     }
 
     public async Task<PagedResponse<TexasPortal.Contracts.Sales.Disputes.DisputeResponse>> GetDisputesAsync(

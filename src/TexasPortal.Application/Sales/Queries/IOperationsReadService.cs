@@ -33,7 +33,7 @@ public interface IOperationsReadService
         long id, CancellationToken ct);
 
     Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(
-        int page, int pageSize, string? status, string? search, System.DateTime? startDate = null, System.DateTime? endDate = null, bool? isDealClosed = null, CancellationToken ct = default);
+        int page, int pageSize, string? status, string? search, System.DateTime? startDate = null, System.DateTime? endDate = null, bool? isDealClosed = null, bool? handledByOperationsOnly = null, CancellationToken ct = default);
 
     Task<VfsAppointmentDetailResponse?> GetVfsAppointmentByIdAsync(
         long id, CancellationToken ct);
@@ -117,6 +117,8 @@ public interface IOperationsReadService
 
     // Operational Portal â€” status counts for Visas, VFS, and Holidays
     Task<TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(CancellationToken ct);
+    Task<TexasPortal.Contracts.Sales.Dashboard.OperationalStatusCountsResponse> GetOperationalStatusCountsAsync(bool? handledByOperationsOnly, CancellationToken ct)
+        => GetOperationalStatusCountsAsync(ct);
 
     // Global queries for Disputes
     Task<PagedResponse<TexasPortal.Contracts.Sales.Disputes.DisputeResponse>> GetDisputesAsync(
