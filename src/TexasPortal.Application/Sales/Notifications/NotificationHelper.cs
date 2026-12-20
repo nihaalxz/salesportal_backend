@@ -62,6 +62,19 @@ public static class NotificationHelper
         return "brand";
     }
 
+    public static bool ShouldSendEmailForEvent(string? serviceType, string? status, bool isCreation)
+    {
+        var normalizedType = (serviceType ?? string.Empty).Trim().ToLowerInvariant();
+        if (normalizedType is "receipt" or "receipts")
+        {
+            if (isCreation) return false;
+            var normalizedStatus = (status ?? string.Empty).Trim().ToLowerInvariant();
+            return normalizedStatus is "approved" or "success";
+        }
+
+        return true;
+    }
+
     private static string BuildFriendlyHeading(string serviceLabel, string status, bool isCreation)
     {
         if (isCreation)
@@ -400,6 +413,11 @@ public static class NotificationHelper
     {
         try
         {
+            if (!ShouldSendEmailForEvent(serviceType, status, isCreation))
+            {
+                return;
+            }
+
             if (!headId.HasValue && !agentId.HasValue)
             {
                 var (hId, aId) = await GetHeadAndAgentIdsAsync(db, serviceType, serviceId, ct);
@@ -606,6 +624,11 @@ public static class NotificationHelper
         db.Notifications.Add(notification);
         try { await db.SaveChangesAsync(ct); }
         catch (Exception ex) { Console.WriteLine($"[NOTIFICATION ERROR] Failed to save notification: {ex.Message}"); }
+
+        if (!ShouldSendEmailForEvent(serviceType, status, isCreation: false))
+        {
+            return;
+        }
 
         // Also trigger Head email notification (Agent or Customer)
         await SendHeadEmailNotificationAsync(db, null, null, serviceType, serviceId, status, amount, details, ct, docNo, isCreation: false);

@@ -146,9 +146,6 @@ public sealed class CreateReceiptHandler
 
         await _db.SaveChangesAsync(ct);
 
-        await TexasPortal.Application.Sales.Notifications.NotificationHelper.SendHeadEmailNotificationAsync(
-            _db, receipt.HeadId, receipt.AgentId, "receipt", receipt.Id, receipt.Status, receipt.Amount, receipt.Narration, ct, docNo, isCreation: true);
-
         // ── 5. Build Response ─────────────────────────────────────────────────
         var response = new ReceiptDetailResponse
         {

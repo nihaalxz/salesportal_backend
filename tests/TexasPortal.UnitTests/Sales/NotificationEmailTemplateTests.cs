@@ -47,4 +47,23 @@ public class NotificationEmailTemplateTests
         Assert.NotNull(linkedLogo);
         Assert.Equal("image/png", linkedLogo!.ContentType.MimeType);
     }
+
+    [Theory]
+    [InlineData("receipt", "pending", true, false)]
+    [InlineData("receipt", "success", true, false)]
+    [InlineData("receipt", "rejected", false, false)]
+    [InlineData("receipt", "cancelled", false, false)]
+    [InlineData("receipt", "pending", false, false)]
+    [InlineData("receipt", "approved", false, true)]
+    [InlineData("receipt", "success", false, true)]
+    [InlineData("visa_application", "submitted", true, true)]
+    [InlineData("visa_application", "rejected", false, true)]
+    public void ShouldSendEmailForEvent_OnlyAllowsReceiptEmailsOnApproval(
+        string serviceType,
+        string status,
+        bool isCreation,
+        bool expected)
+    {
+        Assert.Equal(expected, NotificationHelper.ShouldSendEmailForEvent(serviceType, status, isCreation));
+    }
 }
