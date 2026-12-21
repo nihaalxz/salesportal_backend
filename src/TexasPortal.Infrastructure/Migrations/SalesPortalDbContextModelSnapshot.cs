@@ -1700,6 +1700,270 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.ToTable("idempotency_records", (string)null);
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.Itinerary", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("AdultsCount")
+                        .HasColumnType("int");
+
+                    b.Property<long?>("AgentId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("BannerImageUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<int>("ChildrenCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ClientContact")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ClientEmail")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("ClientName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("ClientType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Destinations")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("DocumentNumber")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("DurationDays")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("EndDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ExclusionsText")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<long?>("HeadId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("HotelCategory")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("InclusionsText")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("InternalNotes")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsTemplate")
+                        .HasColumnType("bit");
+
+                    b.Property<long?>("LeadId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Nights")
+                        .HasColumnType("int");
+
+                    b.Property<decimal?>("PricePerPerson")
+                        .HasPrecision(15, 3)
+                        .HasColumnType("decimal(15,3)");
+
+                    b.Property<long?>("QuotationId")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("ShowPricesInPdf")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("StartDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("TemplateName")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("TermsText")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<decimal?>("TotalEstimatedPrice")
+                        .HasPrecision(15, 3)
+                        .HasColumnType("decimal(15,3)");
+
+                    b.Property<string>("TravelType")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentNumber")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Itineraries_DocumentNumber");
+
+                    b.HasIndex("HeadId");
+
+                    b.HasIndex("IsTemplate")
+                        .HasDatabaseName("IX_Itineraries_IsTemplate");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_Itineraries_Status");
+
+                    b.HasIndex("UserId", "DeletedAt")
+                        .HasDatabaseName("IX_Itineraries_UserId_DeletedAt");
+
+                    b.ToTable("itineraries", (string)null);
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.ItineraryActivity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IsIncluded")
+                        .HasColumnType("bit");
+
+                    b.Property<long>("ItineraryDayId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("RefDetails")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TimeSlot")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ItineraryDayId", "SortOrder")
+                        .HasDatabaseName("IX_ItineraryActivities_DayId_SortOrder");
+
+                    b.ToTable("itinerary_activities", (string)null);
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.ItineraryDay", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("AccommodationName")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("City")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("Date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("DayNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ImageUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<long>("ItineraryId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("MealPlan")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("RoomType")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Summary")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("TransportSummary")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ItineraryId", "DayNumber")
+                        .HasDatabaseName("IX_ItineraryDays_ItineraryId_DayNumber");
+
+                    b.ToTable("itinerary_days", (string)null);
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.Lead", b =>
                 {
                     b.Property<long>("Id")
@@ -3844,6 +4108,57 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.ToTable("user_email_accounts", (string)null);
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.UserEmailSignature", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("HtmlBody")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("IncludeOnNew")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IncludeOnReply")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("TextBody")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long?>("UserEmailAccountId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserEmailAccountId");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("IX_UserEmailSignatures_UserId");
+
+                    b.ToTable("user_email_signatures", (string)null);
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.VfsApplicant", b =>
                 {
                     b.Property<long>("Id")
@@ -4381,6 +4696,46 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Navigation("HotelBooking");
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.Itinerary", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.Head", "Head")
+                        .WithMany()
+                        .HasForeignKey("HeadId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("TexasPortal.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("Head");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.ItineraryActivity", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.ItineraryDay", "ItineraryDay")
+                        .WithMany("Activities")
+                        .HasForeignKey("ItineraryDayId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ItineraryDay");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.ItineraryDay", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.Itinerary", "Itinerary")
+                        .WithMany("Days")
+                        .HasForeignKey("ItineraryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Itinerary");
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.Lead", b =>
                 {
                     b.HasOne("TexasPortal.Domain.Entities.Head", "ConvertedHead")
@@ -4671,6 +5026,24 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("TexasPortal.Domain.Entities.UserEmailSignature", b =>
+                {
+                    b.HasOne("TexasPortal.Domain.Entities.UserEmailAccount", "EmailAccount")
+                        .WithMany()
+                        .HasForeignKey("UserEmailAccountId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("TexasPortal.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("EmailAccount");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("TexasPortal.Domain.Entities.VfsApplicant", b =>
                 {
                     b.HasOne("TexasPortal.Domain.Entities.VfsAppointment", "VfsAppointment")
@@ -4747,6 +5120,16 @@ namespace TexasPortal.Infrastructure.Migrations
             modelBuilder.Entity("TexasPortal.Domain.Entities.HotelBooking", b =>
                 {
                     b.Navigation("Guests");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.Itinerary", b =>
+                {
+                    b.Navigation("Days");
+                });
+
+            modelBuilder.Entity("TexasPortal.Domain.Entities.ItineraryDay", b =>
+                {
+                    b.Navigation("Activities");
                 });
 
             modelBuilder.Entity("TexasPortal.Domain.Entities.Lead", b =>

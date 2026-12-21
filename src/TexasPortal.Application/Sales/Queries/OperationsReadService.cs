@@ -1936,19 +1936,6 @@ public sealed class OperationsReadService : IOperationsReadService
                 effectiveStatus = "approved";
             }
 
-            if (_writeService != null &&
-                !result.OperationClosed &&
-                string.IsNullOrWhiteSpace(result.ApprovalNote) &&
-                string.IsNullOrWhiteSpace(result.VisaDocument) &&
-                (effectiveStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ") is ("under review" or "processing") &&
-                govtFees.Any(f => f.Amount >= 0m && OperationsWriteService.IsAccountsApprovedFeeStatus(f.Status)))
-            {
-                if (await _writeService.TryAutoCompleteOperatorVisaWorkAsync(result.Id.ToString(), ct))
-                {
-                    effectiveStatus = "Operator Work Complete";
-                }
-            }
-
             var effectiveSupplierCost = reconciliation.EffectiveSupplierCost;
             var isRejectedOrDealCancelled =
                 string.Equals(effectiveStatus, "rejected", StringComparison.OrdinalIgnoreCase) ||

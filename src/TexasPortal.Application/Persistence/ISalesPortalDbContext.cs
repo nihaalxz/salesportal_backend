@@ -59,6 +59,10 @@ public interface ISalesPortalDbContext : IDisposable
     DbSet<Quotation> Quotations { get; }
     DbSet<QuotationItem> QuotationItems { get; }
     DbSet<UserEmailAccount> UserEmailAccounts { get; }
+    DbSet<UserEmailSignature> UserEmailSignatures { get; }
+    DbSet<Itinerary> Itineraries { get; }
+    DbSet<ItineraryDay> ItineraryDays { get; }
+    DbSet<ItineraryActivity> ItineraryActivities { get; }
 
     EntityEntry<TEntity> Entry<TEntity>(TEntity entity) where TEntity : class;
 

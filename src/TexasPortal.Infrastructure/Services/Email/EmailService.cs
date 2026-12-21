@@ -340,6 +340,15 @@ public sealed class EmailService : IEmailService
         if (target == null) return;
 
         var wasDefault = target.IsDefault;
+        var linkedSignatures = await _db.UserEmailSignatures
+            .Where(s => s.UserId == userId && s.UserEmailAccountId == target.Id)
+            .ToListAsync(ct);
+        foreach (var sig in linkedSignatures)
+        {
+            sig.UserEmailAccountId = null;
+            sig.UpdatedAt = DateTime.UtcNow;
+        }
+
         _db.UserEmailAccounts.Remove(target);
 
         if (wasDefault)
@@ -426,6 +435,198 @@ public sealed class EmailService : IEmailService
         var (account, client) = await ResolveOwnedAccountAsync(userId, accountId, ct);
         await client.DeletePermanentlyAsync(account, folder, messageId, ct);
     }
+
+    public async Task<IReadOnlyList<EmailSignatureDto>> GetSignaturesAsync(long userId, CancellationToken ct = default)
+    {
+        var items = await _db.UserEmailSignatures
+            .AsNoTracking()
+            .Include(s => s.EmailAccount)
+            .Where(s => s.UserId == userId)
+            .OrderByDescending(s => s.IsDefault)
+            .ThenByDescending(s => s.UpdatedAt)
+            .ThenByDescending(s => s.Id)
+            .ToListAsync(ct);
+
+        return items.Select(MapSignatureDto).ToList();
+    }
+
+    public async Task<EmailSignatureDto> CreateSignatureAsync(long userId, UpsertEmailSignatureRequest request, CancellationToken ct = default)
+    {
+        var (name, htmlBody, textBody, accountId) = await ValidateAndPrepareSignatureAsync(userId, request, ct);
+
+        var existingSignatures = await _db.UserEmailSignatures
+            .Where(s => s.UserId == userId)
+            .ToListAsync(ct);
+
+        var shouldBeDefault = request.IsDefault || existingSignatures.All(s => s.UserEmailAccountId != accountId || !s.IsDefault);
+        if (shouldBeDefault)
+        {
+            foreach (var sig in existingSignatures.Where(s => s.UserEmailAccountId == accountId && s.IsDefault))
+            {
+                sig.IsDefault = false;
+                sig.UpdatedAt = DateTime.UtcNow;
+            }
+        }
+
+        var now = DateTime.UtcNow;
+        var entity = new UserEmailSignature
+        {
+            UserId = userId,
+            UserEmailAccountId = accountId,
+            Name = name,
+            HtmlBody = htmlBody,
+            TextBody = textBody,
+            IsDefault = shouldBeDefault,
+            IncludeOnNew = request.IncludeOnNew,
+            IncludeOnReply = request.IncludeOnReply,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        _db.UserEmailSignatures.Add(entity);
+        await _db.SaveChangesAsync(ct);
+
+        var saved = await _db.UserEmailSignatures
+            .AsNoTracking()
+            .Include(s => s.EmailAccount)
+            .FirstAsync(s => s.Id == entity.Id, ct);
+
+        return MapSignatureDto(saved);
+    }
+
+    public async Task<EmailSignatureDto> UpdateSignatureAsync(long userId, long signatureId, UpsertEmailSignatureRequest request, CancellationToken ct = default)
+    {
+        var entity = await _db.UserEmailSignatures
+            .FirstOrDefaultAsync(s => s.Id == signatureId && s.UserId == userId, ct)
+            ?? throw new InvalidOperationException("Email signature not found.");
+
+        var (name, htmlBody, textBody, accountId) = await ValidateAndPrepareSignatureAsync(userId, request, ct);
+
+        var userSignatures = await _db.UserEmailSignatures
+            .Where(s => s.UserId == userId && s.Id != signatureId)
+            .ToListAsync(ct);
+
+        var shouldBeDefault = request.IsDefault || !userSignatures.Any(s => s.UserEmailAccountId == accountId && s.IsDefault);
+        if (shouldBeDefault)
+        {
+            foreach (var sig in userSignatures.Where(s => s.UserEmailAccountId == accountId && s.IsDefault))
+            {
+                sig.IsDefault = false;
+                sig.UpdatedAt = DateTime.UtcNow;
+            }
+        }
+
+        entity.Name = name;
+        entity.UserEmailAccountId = accountId;
+        entity.HtmlBody = htmlBody;
+        entity.TextBody = textBody;
+        entity.IsDefault = shouldBeDefault;
+        entity.IncludeOnNew = request.IncludeOnNew;
+        entity.IncludeOnReply = request.IncludeOnReply;
+        entity.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        var updated = await _db.UserEmailSignatures
+            .AsNoTracking()
+            .Include(s => s.EmailAccount)
+            .FirstAsync(s => s.Id == entity.Id, ct);
+
+        return MapSignatureDto(updated);
+    }
+
+    public async Task<IReadOnlyList<EmailSignatureDto>> SetDefaultSignatureAsync(long userId, long signatureId, CancellationToken ct = default)
+    {
+        var userSignatures = await _db.UserEmailSignatures
+            .Where(s => s.UserId == userId)
+            .ToListAsync(ct);
+
+        var target = userSignatures.FirstOrDefault(s => s.Id == signatureId)
+            ?? throw new InvalidOperationException("Email signature not found.");
+
+        var now = DateTime.UtcNow;
+        foreach (var sig in userSignatures.Where(s => s.UserEmailAccountId == target.UserEmailAccountId))
+        {
+            sig.IsDefault = sig.Id == signatureId;
+            sig.UpdatedAt = now;
+        }
+
+        await _db.SaveChangesAsync(ct);
+        return await GetSignaturesAsync(userId, ct);
+    }
+
+    public async Task DeleteSignatureAsync(long userId, long signatureId, CancellationToken ct = default)
+    {
+        var userSignatures = await _db.UserEmailSignatures
+            .Where(s => s.UserId == userId)
+            .OrderByDescending(s => s.UpdatedAt)
+            .ThenByDescending(s => s.Id)
+            .ToListAsync(ct);
+
+        var target = userSignatures.FirstOrDefault(s => s.Id == signatureId);
+        if (target == null) return;
+
+        var wasDefault = target.IsDefault;
+        var scopedAccountId = target.UserEmailAccountId;
+        _db.UserEmailSignatures.Remove(target);
+
+        if (wasDefault)
+        {
+            var next = userSignatures.FirstOrDefault(s => s.Id != target.Id && s.UserEmailAccountId == scopedAccountId);
+            if (next != null)
+            {
+                next.IsDefault = true;
+                next.UpdatedAt = DateTime.UtcNow;
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private async Task<(string Name, string HtmlBody, string TextBody, long? AccountId)> ValidateAndPrepareSignatureAsync(
+        long userId,
+        UpsertEmailSignatureRequest request,
+        CancellationToken ct)
+    {
+        var name = (request.Name ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            throw new ArgumentException("Signature name is required.");
+        if (name.Length > 120)
+            throw new ArgumentException("Signature name cannot exceed 120 characters.");
+
+        var sanitizedHtml = EmailSignatureSanitizer.SanitizeHtml(request.HtmlBody);
+        if (string.IsNullOrWhiteSpace(sanitizedHtml))
+            throw new ArgumentException("Signature content cannot be empty.");
+
+        long? accountId = request.UserEmailAccountId;
+        if (accountId.HasValue)
+        {
+            var ownsAccount = await _db.UserEmailAccounts
+                .AsNoTracking()
+                .AnyAsync(a => a.Id == accountId.Value && a.UserId == userId && a.IsActive, ct);
+            if (!ownsAccount)
+                throw new ArgumentException("Selected email account was not found.");
+        }
+
+        var textBody = string.IsNullOrWhiteSpace(request.TextBody)
+            ? EmailSignatureSanitizer.ToPlainText(sanitizedHtml)
+            : request.TextBody.Trim();
+
+        return (name, sanitizedHtml, textBody, accountId);
+    }
+
+    private static EmailSignatureDto MapSignatureDto(UserEmailSignature s) => new(
+        Id: s.Id,
+        UserEmailAccountId: s.UserEmailAccountId,
+        AccountEmailAddress: s.EmailAccount?.EmailAddress,
+        Name: s.Name,
+        HtmlBody: s.HtmlBody,
+        TextBody: s.TextBody,
+        IsDefault: s.IsDefault,
+        IncludeOnNew: s.IncludeOnNew,
+        IncludeOnReply: s.IncludeOnReply,
+        UpdatedAt: s.UpdatedAt
+    );
 
     private string SignState(string payloadJson)
     {

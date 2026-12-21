@@ -97,6 +97,7 @@ public static class DependencyInjection
         services.AddScoped<CreateHolidayPackageHandler>();
         services.AddScoped<CreateTransportationHandler>();
         services.AddScoped<TexasPortal.Application.Sales.Quotations.CreateQuotation.CreateQuotationHandler>();
+        services.AddScoped<TexasPortal.Application.Sales.Itineraries.ItineraryService>();
         services.AddScoped<CreateHeadHandler>();
         services.AddScoped<UpdateHeadHandler>();
         services.AddScoped<CreateLeadHandler>();

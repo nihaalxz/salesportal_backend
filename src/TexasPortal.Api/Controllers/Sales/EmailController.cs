@@ -9,6 +9,7 @@ using MailKit.Net.Imap;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -27,17 +28,20 @@ public sealed class EmailController : ControllerBase
     private readonly IEmailService _emailService;
     private readonly IAiEmailDraftService _aiDraftService;
     private readonly ICurrentUser _currentUser;
+    private readonly IWebHostEnvironment _env;
     private readonly ILogger<EmailController> _logger;
 
     public EmailController(
         IEmailService emailService,
         IAiEmailDraftService aiDraftService,
         ICurrentUser currentUser,
+        IWebHostEnvironment env,
         ILogger<EmailController> logger)
     {
         _emailService = emailService;
         _aiDraftService = aiDraftService;
         _currentUser = currentUser;
+        _env = env;
         _logger = logger;
     }
 
@@ -374,6 +378,90 @@ public sealed class EmailController : ControllerBase
         catch (Exception ex)
         {
             return MapEmailException(ex, "Delete Email Failed", userId);
+        }
+    }
+
+    [HttpGet("signatures")]
+    public async Task<IActionResult> GetSignatures(CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        var items = await _emailService.GetSignaturesAsync(userId, ct);
+        return Ok(items);
+    }
+
+    [HttpPost("signatures")]
+    public async Task<IActionResult> CreateSignature([FromBody] UpsertEmailSignatureRequest request, CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        try
+        {
+            var created = await _emailService.CreateSignatureAsync(userId, request, ct);
+            return Ok(created);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Create Signature Failed", userId);
+        }
+    }
+
+    [HttpPut("signatures/{signatureId:long}")]
+    public async Task<IActionResult> UpdateSignature(
+        [FromRoute] long signatureId,
+        [FromBody] UpsertEmailSignatureRequest request,
+        CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        try
+        {
+            var updated = await _emailService.UpdateSignatureAsync(userId, signatureId, request, ct);
+            return Ok(updated);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Update Signature Failed", userId);
+        }
+    }
+
+    [HttpPost("signatures/{signatureId:long}/default")]
+    public async Task<IActionResult> SetDefaultSignature([FromRoute] long signatureId, CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        try
+        {
+            var items = await _emailService.SetDefaultSignatureAsync(userId, signatureId, ct);
+            return Ok(items);
+        }
+        catch (Exception ex)
+        {
+            return MapEmailException(ex, "Set Default Signature Failed", userId);
+        }
+    }
+
+    [HttpDelete("signatures/{signatureId:long}")]
+    public async Task<IActionResult> DeleteSignature([FromRoute] long signatureId, CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        await _emailService.DeleteSignatureAsync(userId, signatureId, ct);
+        return NoContent();
+    }
+
+    [HttpPost("signatures/upload-image")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(20 * 1024 * 1024)]
+    public async Task<IActionResult> UploadSignatureImage(IFormFile? file, CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out _)) return Unauthorized();
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = "No image file was uploaded." });
+
+        try
+        {
+            var saved = await DocumentUploadHelper.SaveValidatedImageAsync(file, "email_signatures", _env.WebRootPath, ct);
+            return Ok(new UploadEmailSignatureImageResponse(saved.RelativePath, saved.OriginalFileName, saved.FileSizeBytes));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
     }
 

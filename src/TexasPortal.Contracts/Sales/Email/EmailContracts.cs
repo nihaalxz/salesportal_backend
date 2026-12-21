@@ -165,3 +165,32 @@ public sealed record AiDraftEmailResponse(
     string Body,
     string ModelUsed
 );
+
+public sealed record EmailSignatureDto(
+    long Id,
+    long? UserEmailAccountId,
+    string? AccountEmailAddress,
+    string Name,
+    string HtmlBody,
+    string? TextBody,
+    bool IsDefault,
+    bool IncludeOnNew,
+    bool IncludeOnReply,
+    DateTime UpdatedAt
+);
+
+public sealed record UpsertEmailSignatureRequest(
+    string Name,
+    long? UserEmailAccountId,
+    string HtmlBody,
+    string? TextBody,
+    bool IsDefault = false,
+    bool IncludeOnNew = true,
+    bool IncludeOnReply = true
+);
+
+public sealed record UploadEmailSignatureImageResponse(
+    string Url,
+    string FileName,
+    long SizeBytes
+);

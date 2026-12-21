@@ -6,10 +6,13 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using MimeKit;
+using MimeKit.Utils;
 using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales.Email;
 using TexasPortal.Contracts.Sales.Email;
@@ -24,17 +27,20 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
     private readonly IEmailCredentialProtector _protector;
     private readonly ISalesPortalDbContext _db;
     private readonly IConfiguration _config;
+    private readonly string? _webRootPath;
 
     public GmailApiEmailClient(
         IHttpClientFactory httpClientFactory,
         IEmailCredentialProtector protector,
         ISalesPortalDbContext db,
-        IConfiguration config)
+        IConfiguration config,
+        IWebHostEnvironment? env = null)
     {
         _httpClientFactory = httpClientFactory;
         _protector = protector;
         _db = db;
         _config = config;
+        _webRootPath = env?.WebRootPath;
     }
 
     private async Task<HttpClient> CreateAuthorizedClientAsync(UserEmailAccount account, CancellationToken ct)
@@ -302,7 +308,7 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
     public async Task SendMessageAsync(UserEmailAccount account, SendEmailCommandRequest request, CancellationToken ct = default)
     {
         var http = await CreateAuthorizedClientAsync(account, ct);
-        var mime = BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments, requireRecipient: true);
+        var mime = BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments, requireRecipient: true, webRootPath: _webRootPath);
 
         using var ms = new MemoryStream();
         await mime.WriteToAsync(ms, ct);
@@ -335,7 +341,7 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
     public async Task<string> SaveDraftAsync(UserEmailAccount account, SaveDraftCommandRequest request, CancellationToken ct = default)
     {
         var http = await CreateAuthorizedClientAsync(account, ct);
-        var mime = BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments, requireRecipient: false);
+        var mime = BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments, requireRecipient: false, webRootPath: _webRootPath);
 
         using var ms = new MemoryStream();
         await mime.WriteToAsync(ms, ct);
@@ -428,7 +434,7 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         }
     }
 
-    internal static MimeMessage BuildMimeMessage(
+    public static MimeMessage BuildMimeMessage(
         UserEmailAccount account,
         string to,
         string? cc,
@@ -438,7 +444,8 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         string? textBody,
         string? inReplyTo,
         IReadOnlyList<EmailAttachmentUpload> attachments,
-        bool requireRecipient = false)
+        bool requireRecipient = false,
+        string? webRootPath = null)
     {
         var msg = new MimeMessage();
         var displayName = string.IsNullOrWhiteSpace(account.DisplayName) ? account.EmailAddress : account.DisplayName.Trim();
@@ -456,9 +463,13 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
 
         var builder = new BodyBuilder
         {
-            HtmlBody = string.IsNullOrWhiteSpace(htmlBody) ? null : htmlBody,
             TextBody = !string.IsNullOrWhiteSpace(textBody) ? textBody : (string.IsNullOrWhiteSpace(htmlBody) ? "" : null)
         };
+
+        if (!string.IsNullOrWhiteSpace(htmlBody))
+        {
+            builder.HtmlBody = InlineSignatureUploadImages(htmlBody, builder, webRootPath);
+        }
 
         foreach (var att in attachments)
         {
@@ -468,6 +479,61 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
 
         msg.Body = builder.ToMessageBody();
         return msg;
+    }
+
+    private static readonly Regex SignatureUploadImgSrcRegex = new(
+        @"(<img\b[^>]*?\bsrc\s*=\s*)([""'])([^""']*\/(?:uploads\/email_signatures|email-signature-assets)\/([A-Za-z0-9._-]+)(?:\?[^""']*)?)\2",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string InlineSignatureUploadImages(string htmlBody, BodyBuilder builder, string? webRootPath)
+    {
+        var effectiveRoot = string.IsNullOrWhiteSpace(webRootPath)
+            ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+            : webRootPath;
+
+        var uploadDir = Path.GetFullPath(Path.Combine(effectiveRoot, "uploads", "email_signatures"));
+        var assetsDir = Path.GetFullPath(Path.Combine(effectiveRoot, "email-signature-assets"));
+
+        var cidByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        return SignatureUploadImgSrcRegex.Replace(htmlBody, match =>
+        {
+            var prefix = match.Groups[1].Value;
+            var quote = match.Groups[2].Value;
+            var fullSrc = match.Groups[3].Value;
+            var safeFileName = Path.GetFileName(match.Groups[4].Value);
+            if (string.IsNullOrWhiteSpace(safeFileName))
+                return match.Value;
+
+            var isBrandAsset = fullSrc.Contains("/email-signature-assets/", StringComparison.OrdinalIgnoreCase);
+            var targetDir = isBrandAsset ? assetsDir : uploadDir;
+            if (!Directory.Exists(targetDir))
+                return match.Value;
+
+            var fullPath = Path.GetFullPath(Path.Combine(targetDir, safeFileName));
+            if (!fullPath.StartsWith(targetDir, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+                return match.Value;
+
+            if (!cidByPath.TryGetValue(fullPath, out var cid))
+            {
+                var contentType = Path.GetExtension(safeFileName).ToLowerInvariant() switch
+                {
+                    ".jpg" or ".jpeg" or ".jfif" => new ContentType("image", "jpeg"),
+                    ".png" => new ContentType("image", "png"),
+                    ".webp" => new ContentType("image", "webp"),
+                    ".gif" => new ContentType("image", "gif"),
+                    _ => new ContentType("application", "octet-stream")
+                };
+
+                var resource = builder.LinkedResources.Add(safeFileName, File.ReadAllBytes(fullPath), contentType);
+                cid = MimeUtils.GenerateMessageId();
+                resource.ContentId = cid;
+                resource.ContentDisposition = new ContentDisposition(ContentDisposition.Inline);
+                cidByPath[fullPath] = cid;
+            }
+
+            return $"{prefix}{quote}cid:{cid}{quote}";
+        });
     }
 
     private static (string Name, string Email) ParseAddress(string raw)

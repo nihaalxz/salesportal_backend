@@ -9,6 +9,7 @@ using MailKit.Net.Imap;
 using MailKit.Net.Smtp;
 using MailKit.Search;
 using MailKit.Security;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using MimeKit;
 using TexasPortal.Application.Sales.Email;
@@ -22,11 +23,16 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
     private const int ClientTimeoutMs = 25_000;
     private readonly IEmailCredentialProtector _protector;
     private readonly ILogger<ImapSmtpEmailClient> _logger;
+    private readonly string? _webRootPath;
 
-    public ImapSmtpEmailClient(IEmailCredentialProtector protector, ILogger<ImapSmtpEmailClient> logger)
+    public ImapSmtpEmailClient(
+        IEmailCredentialProtector protector,
+        ILogger<ImapSmtpEmailClient> logger,
+        IWebHostEnvironment? env = null)
     {
         _protector = protector;
         _logger = logger;
+        _webRootPath = env?.WebRootPath;
     }
 
     private async Task<ImapClient> ConnectImapAsync(UserEmailAccount account, CancellationToken ct)
@@ -308,7 +314,7 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
     public async Task SendMessageAsync(UserEmailAccount account, SendEmailCommandRequest request, CancellationToken ct = default)
     {
         var password = _protector.Unprotect(account.EncryptedPassword ?? "");
-        var mime = GmailApiEmailClient.BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments);
+        var mime = GmailApiEmailClient.BuildMimeMessage(account, request.To, request.Cc, request.Bcc, request.Subject, request.HtmlBody, request.TextBody, request.InReplyTo, request.Attachments, webRootPath: _webRootPath);
 
         using var smtp = new SmtpClient { Timeout = ClientTimeoutMs };
         var smtpPort = account.SmtpPort ?? 465;
@@ -361,7 +367,7 @@ public sealed class ImapSmtpEmailClient : IEmailProviderClient
 
     public async Task<string> SaveDraftAsync(UserEmailAccount account, SaveDraftCommandRequest request, CancellationToken ct = default)
     {
-        var mime = GmailApiEmailClient.BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments);
+        var mime = GmailApiEmailClient.BuildMimeMessage(account, request.To ?? "", request.Cc, request.Bcc, request.Subject ?? "", request.HtmlBody, request.TextBody, null, request.Attachments, webRootPath: _webRootPath);
 
         using var client = await ConnectImapAsync(account, ct);
         var drafts = ResolveFolder(client, "drafts");

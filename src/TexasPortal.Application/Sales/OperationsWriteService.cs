@@ -121,6 +121,7 @@ public interface IOperationsWriteService
     Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, CancellationToken ct = default);
     Task<DealCancelBookingResult> DealCancelBookingAsync(string serviceType, long id, long processedBy, string? reason, decimal additionalDeduction, CancellationToken ct = default);
     Task<OperatorCompleteVisaWorkResult> CompleteOperatorVisaWorkAsync(long id, long processedBy, CancellationToken ct = default);
+    Task<bool> ReconcileVisaFeesOnlyAsync(string bookingIdOrRef, CancellationToken ct = default);
     Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default);
     Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default);
@@ -1444,19 +1445,37 @@ END CATCH;
         );
     }
 
-    public async Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default)
+    private async Task<SalesVisaApplication?> FindVisaBookingByIdOrRefAsync(string bookingIdOrRef, bool asNoTracking, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(bookingIdOrRef)) return false;
+        if (string.IsNullOrWhiteSpace(bookingIdOrRef)) return null;
 
         var trimmed = bookingIdOrRef.Trim();
         long.TryParse(trimmed, out var parsedId);
 
-        var booking = await _db.SalesVisaApplications
-            .Include(v => v.Applicants)
-            .FirstOrDefaultAsync(x =>
-                (parsedId > 0 && x.Id == parsedId) ||
-                x.DocumentNumber == trimmed ||
-                (trimmed.Length >= 5 && x.DocumentNumber != null && x.DocumentNumber.EndsWith(trimmed)), ct);
+        IQueryable<SalesVisaApplication> query = _db.SalesVisaApplications.Include(v => v.Applicants);
+        if (asNoTracking)
+        {
+            query = query.AsNoTracking();
+        }
+
+        return await query.FirstOrDefaultAsync(x =>
+            (parsedId > 0 && x.Id == parsedId) ||
+            x.DocumentNumber == trimmed ||
+            (trimmed.Length >= 5 && x.DocumentNumber != null && x.DocumentNumber.EndsWith(trimmed)), ct);
+    }
+
+    public async Task<bool> ReconcileVisaFeesOnlyAsync(string bookingIdOrRef, CancellationToken ct = default)
+    {
+        var booking = await FindVisaBookingByIdOrRefAsync(bookingIdOrRef, asNoTracking: true, ct);
+        if (booking == null) return false;
+
+        var (hasApprovedInitialFee, _) = await ReconcileAndInspectVisaFeesAsync(booking, ct);
+        return hasApprovedInitialFee;
+    }
+
+    public async Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default)
+    {
+        var booking = await FindVisaBookingByIdOrRefAsync(bookingIdOrRef, asNoTracking: false, ct);
 
         if (booking == null || booking.OperationClosed) return false;
 

@@ -858,7 +858,7 @@ public class DealCancellationTests
     }
 
     [Fact]
-    public async Task GetVisaApplicationByIdAsync_WithVerifiedFeeAndUnderReviewStatus_AutoCompletesOperatorWork()
+    public async Task GetVisaApplicationByIdAsync_WithVerifiedFeeAndUnderReviewStatus_RemainsUnderReviewUntilManualCompletion()
     {
         await using var db = CreateInMemoryDb();
         var agentsClient = new FakeAgentsClient();
@@ -908,10 +908,14 @@ public class DealCancellationTests
         var detail = await readSvc.GetVisaApplicationByIdAsync(1610, CancellationToken.None);
 
         Assert.NotNull(detail);
-        Assert.Equal("Operator Work Complete", detail!.ProcessingStatus);
+        Assert.Equal("under review", detail!.ProcessingStatus);
 
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(1610L);
-        Assert.Equal("Operator Work Complete", visa!.ProcessingStatus);
+        Assert.Equal("under review", visa!.ProcessingStatus);
+
+        var manualRes = await writeSvc.CompleteOperatorVisaWorkAsync(1610, 99, CancellationToken.None);
+        Assert.True(manualRes.Success);
+        Assert.Equal("Operator Work Complete", manualRes.ProcessingStatus);
     }
 
     [Fact]

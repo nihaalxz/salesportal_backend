@@ -315,7 +315,7 @@ public sealed class AgentsApiClient : IAgentsApiClient
                 ExternalReference = externalReference,
                 ServiceType = serviceType,
                 CreatedByUserId = createdByUserId,
-                Payments = fees.Where(f => f.Amount > 0).Select(f => new
+                Payments = fees.Where(f => f.Amount >= 0).Select(f => new
                 {
                     SupplierId = (f.SupplierId.HasValue && f.SupplierId.Value > 0) ? f.SupplierId.Value : 0,
                     SupplierName = f.SupplierName,

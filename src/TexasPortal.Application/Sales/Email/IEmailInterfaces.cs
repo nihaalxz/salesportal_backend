@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasPortal.Contracts.Sales.Email;
@@ -41,6 +42,11 @@ public interface IEmailService
     Task UpdateFlagsAsync(long userId, string folder, string messageId, UpdateEmailFlagsRequest request, long? accountId = null, CancellationToken ct = default);
     Task MoveToTrashAsync(long userId, string folder, string messageId, long? accountId = null, CancellationToken ct = default);
     Task DeletePermanentlyAsync(long userId, string folder, string messageId, long? accountId = null, CancellationToken ct = default);
+    Task<IReadOnlyList<EmailSignatureDto>> GetSignaturesAsync(long userId, CancellationToken ct = default);
+    Task<EmailSignatureDto> CreateSignatureAsync(long userId, UpsertEmailSignatureRequest request, CancellationToken ct = default);
+    Task<EmailSignatureDto> UpdateSignatureAsync(long userId, long signatureId, UpsertEmailSignatureRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<EmailSignatureDto>> SetDefaultSignatureAsync(long userId, long signatureId, CancellationToken ct = default);
+    Task DeleteSignatureAsync(long userId, long signatureId, CancellationToken ct = default);
 }
 
 public interface IAiEmailDraftService

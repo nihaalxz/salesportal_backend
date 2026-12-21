@@ -124,8 +124,20 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     public DbSet<QuotationItem> QuotationItemsDbSet { get; set; } = null!;
     public DbSet<QuotationItem> QuotationItems => QuotationItemsDbSet;
 
+    public DbSet<Itinerary> ItinerariesDbSet { get; set; } = null!;
+    public DbSet<Itinerary> Itineraries => ItinerariesDbSet;
+
+    public DbSet<ItineraryDay> ItineraryDaysDbSet { get; set; } = null!;
+    public DbSet<ItineraryDay> ItineraryDays => ItineraryDaysDbSet;
+
+    public DbSet<ItineraryActivity> ItineraryActivitiesDbSet { get; set; } = null!;
+    public DbSet<ItineraryActivity> ItineraryActivities => ItineraryActivitiesDbSet;
+
     public DbSet<UserEmailAccount> UserEmailAccountsDbSet { get; set; } = null!;
     public DbSet<UserEmailAccount> UserEmailAccounts => UserEmailAccountsDbSet;
+
+    public DbSet<UserEmailSignature> UserEmailSignaturesDbSet { get; set; } = null!;
+    public DbSet<UserEmailSignature> UserEmailSignatures => UserEmailSignaturesDbSet;
 
     public DbSet<NotificationEmailLog> NotificationEmailLogsDbSet { get; set; } = null!;
     public DbSet<NotificationEmailLog> NotificationEmailLogs => NotificationEmailLogsDbSet;
@@ -188,6 +200,70 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
             entity.Property(e => e.UnitPrice).HasPrecision(15, 3);
             entity.Property(e => e.TotalAmount).HasPrecision(15, 3);
         });
+        modelBuilder.Entity<Itinerary>(entity =>
+        {
+            entity.ToTable("itineraries");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.DocumentNumber).HasMaxLength(64).IsRequired();
+            entity.HasIndex(e => e.DocumentNumber).IsUnique().HasDatabaseName("IX_Itineraries_DocumentNumber");
+            entity.Property(e => e.ClientType).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.ClientName).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.ClientContact).HasMaxLength(64);
+            entity.Property(e => e.ClientEmail).HasMaxLength(255);
+            entity.Property(e => e.Title).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.Destinations).HasMaxLength(500);
+            entity.Property(e => e.BannerImageUrl).HasMaxLength(500);
+            entity.Property(e => e.TravelType).HasMaxLength(64);
+            entity.Property(e => e.HotelCategory).HasMaxLength(64);
+            entity.Property(e => e.Currency).HasMaxLength(16).IsRequired();
+            entity.Property(e => e.PricePerPerson).HasPrecision(15, 3);
+            entity.Property(e => e.TotalEstimatedPrice).HasPrecision(15, 3);
+            entity.Property(e => e.Status).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.TemplateName).HasMaxLength(255);
+            entity.HasIndex(e => new { e.UserId, e.DeletedAt }).HasDatabaseName("IX_Itineraries_UserId_DeletedAt");
+            entity.HasIndex(e => e.Status).HasDatabaseName("IX_Itineraries_Status");
+            entity.HasIndex(e => e.IsTemplate).HasDatabaseName("IX_Itineraries_IsTemplate");
+            entity.HasOne(e => e.User)
+                  .WithMany()
+                  .HasForeignKey(e => e.UserId)
+                  .OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne(e => e.Head)
+                  .WithMany()
+                  .HasForeignKey(e => e.HeadId)
+                  .OnDelete(DeleteBehavior.NoAction);
+            entity.HasMany(e => e.Days)
+                  .WithOne(d => d.Itinerary)
+                  .HasForeignKey(d => d.ItineraryId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ItineraryDay>(entity =>
+        {
+            entity.ToTable("itinerary_days");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Title).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.City).HasMaxLength(128);
+            entity.Property(e => e.AccommodationName).HasMaxLength(255);
+            entity.Property(e => e.RoomType).HasMaxLength(128);
+            entity.Property(e => e.MealPlan).HasMaxLength(32);
+            entity.Property(e => e.TransportSummary).HasMaxLength(255);
+            entity.Property(e => e.ImageUrl).HasMaxLength(500);
+            entity.HasIndex(e => new { e.ItineraryId, e.DayNumber }).HasDatabaseName("IX_ItineraryDays_ItineraryId_DayNumber");
+            entity.HasMany(e => e.Activities)
+                  .WithOne(a => a.ItineraryDay)
+                  .HasForeignKey(a => a.ItineraryDayId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ItineraryActivity>(entity =>
+        {
+            entity.ToTable("itinerary_activities");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.TimeSlot).HasMaxLength(64);
+            entity.Property(e => e.Category).HasMaxLength(32).IsRequired();
+            entity.Property(e => e.Title).HasMaxLength(255).IsRequired();
+            entity.Property(e => e.Location).HasMaxLength(255);
+            entity.Property(e => e.RefDetails).HasMaxLength(255);
+            entity.HasIndex(e => new { e.ItineraryDayId, e.SortOrder }).HasDatabaseName("IX_ItineraryActivities_DayId_SortOrder");
+        });
 
         // Ignore Head.Balance C# alias property in EF Core so only Head.Wallet is mapped to 'Wallet' DB column
         modelBuilder.Entity<Head>()
@@ -240,6 +316,24 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
                   .WithMany()
                   .HasForeignKey(e => e.UserId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<UserEmailSignature>(entity =>
+        {
+            entity.ToTable("user_email_signatures");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Name).HasMaxLength(120).IsRequired();
+            entity.Property(e => e.HtmlBody).IsRequired();
+            entity.HasIndex(e => e.UserId)
+                  .HasDatabaseName("IX_UserEmailSignatures_UserId");
+            entity.HasOne(e => e.User)
+                  .WithMany()
+                  .HasForeignKey(e => e.UserId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.EmailAccount)
+                  .WithMany()
+                  .HasForeignKey(e => e.UserEmailAccountId)
+                  .OnDelete(DeleteBehavior.NoAction);
         });
 
         modelBuilder.Entity<NotificationEmailLog>(entity =>
