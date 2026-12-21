@@ -401,6 +401,14 @@ public sealed class CreateVisaBookingHandler
                 _db.Entry(booking).State = EntityState.Modified;
                 await _db.SaveChangesAsync(transactionCt);
 
+                string? countryName = null;
+                try
+                {
+                    var visaCountries = await _agentsApiClient.GetVisaCountriesAsync(transactionCt);
+                    countryName = visaCountries?.FirstOrDefault(c => c.Id == request.CountryId)?.Name;
+                }
+                catch { }
+
                 // Process Credit / Credit Account payment method via ICustomerAccountCommandService
                 if (methodLower is "credit" or "wallet")
                 {
@@ -425,13 +433,6 @@ public sealed class CreateVisaBookingHandler
                 else if (clientTypeLower == "customer" && targetHeadId.HasValue)
                 {
                     // Non-credit cash/online ledger entry
-                    string? countryName = null;
-                    try
-                    {
-                        var visaCountries = await _agentsApiClient.GetVisaCountriesAsync(transactionCt);
-                        countryName = visaCountries?.FirstOrDefault(c => c.Id == request.CountryId)?.Name;
-                    }
-                    catch { }
 
                     var appNames = request.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).Where(n => !string.IsNullOrEmpty(n)).ToList();
                     var applicantDisplay = appNames.Count switch
@@ -560,7 +561,7 @@ public sealed class CreateVisaBookingHandler
 
                 await TexasPortal.Application.Sales.Notifications.NotificationHelper.SendHeadEmailNotificationAsync(
                     _db, targetHeadId, agentId, "visa_application", booking.Id, "submitted", totalPayable,
-                    $"{request.VisaPackName} ({request.Applicants?.Count ?? 0} applicant(s))", transactionCt, docNo, isCreation: true);
+                    $"{request.VisaPackName} ({request.Applicants?.Count ?? 0} applicant(s))", transactionCt, docNo, isCreation: true, country: countryName);
 
                 return CreateVisaBookingResult.Success(response);
             }, ct);

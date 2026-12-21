@@ -100,7 +100,9 @@ public static class NotificationHelper
         string serviceLabel,
         string docNo,
         string? details,
-        string? applicantNames = null)
+        string? applicantNames = null,
+        string? country = null,
+        string countryLabel = "Visa Country")
     {
         var rows = new List<(string Label, string Value, bool Emphasize)>
         {
@@ -111,6 +113,11 @@ public static class NotificationHelper
         if (!string.IsNullOrWhiteSpace(applicantNames))
         {
             rows.Add(("Applicant(s)", applicantNames, true));
+        }
+
+        if (!string.IsNullOrWhiteSpace(country))
+        {
+            rows.Add((countryLabel, country, true));
         }
 
         rows.Add(("Details", string.IsNullOrWhiteSpace(details) ? "—" : details, false));
@@ -917,7 +924,8 @@ public static class NotificationHelper
         CancellationToken ct,
         string? documentNumber = null,
         bool isCreation = false,
-        string? applicantNames = null)
+        string? applicantNames = null,
+        string? country = null)
     {
         try
         {
@@ -988,9 +996,17 @@ public static class NotificationHelper
                 docNo = await GetDocumentNumberAsync(db, serviceType, serviceId, ct);
             }
 
-            if (string.IsNullOrWhiteSpace(applicantNames) && IsVisaServiceType(serviceType))
+            if (IsVisaServiceType(serviceType) && (string.IsNullOrWhiteSpace(applicantNames) || string.IsNullOrWhiteSpace(country)))
             {
-                applicantNames = await GetVisaApplicantNamesAsync(db, serviceId, ct);
+                var visaCtx = await ResolveServiceNotificationContextAsync(db, serviceType, serviceId, ct);
+                if (string.IsNullOrWhiteSpace(applicantNames))
+                {
+                    applicantNames = visaCtx.ApplicantName;
+                }
+                if (string.IsNullOrWhiteSpace(country))
+                {
+                    country = visaCtx.Country;
+                }
             }
 
             var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
@@ -1022,7 +1038,8 @@ public static class NotificationHelper
                 serviceLabel,
                 docNo,
                 details,
-                applicantNames);
+                applicantNames,
+                IsVisaServiceType(serviceType) ? country : null);
 
             var (emailBody, previewHtml) = BuildBrandedEmailContent(
                 categoryLabel: isCreation ? "New Request Confirmation" : "Service Status Update",
@@ -1192,8 +1209,10 @@ public static class NotificationHelper
             return;
         }
 
+        var visaCountry = IsVisaServiceType(serviceType) ? context.Country : null;
+
         // Also trigger Head email notification (Agent or Customer)
-        await SendHeadEmailNotificationAsync(db, null, null, serviceType, serviceId, status, amount, details, ct, docNo, isCreation: false, applicantNames: applicantNames);
+        await SendHeadEmailNotificationAsync(db, null, null, serviceType, serviceId, status, amount, details, ct, docNo, isCreation: false, applicantNames: applicantNames, country: visaCountry);
 
         // Pre-fetch user contact info while the DbContext is still alive (request-scoped).
         // Task.Run runs after the request ends and the DbContext will be disposed by then.
@@ -1224,7 +1243,7 @@ public static class NotificationHelper
         var badgeTone = ResolveStatusTone(status);
         var formattedServiceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceLabel);
         var headingText = BuildFriendlyHeading(formattedServiceLabel, status, isCreation: false);
-        var detailRows = BuildServiceDetailRows(formattedServiceLabel, docNo, details, applicantNames);
+        var detailRows = BuildServiceDetailRows(formattedServiceLabel, docNo, details, applicantNames, visaCountry);
         var (salesmanEmailBody, salesmanPreviewHtml) = BuildBrandedEmailContent(
             categoryLabel: "Service Status Update",
             headingText: headingText,

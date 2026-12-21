@@ -102,6 +102,16 @@ public class NotificationEmailTemplateTests
 
         Assert.Equal(3, withoutApplicants.Count);
         Assert.DoesNotContain(withoutApplicants, r => r.Label == "Applicant(s)");
+
+        var withVisaCountry = NotificationHelper.BuildServiceDetailRows(
+            "Visa Application",
+            "TXSVISA-101",
+            "14 - DAYS VISIT VISA SINGLE ENTRY",
+            "Ali Hassan",
+            "United Arab Emirates");
+
+        Assert.Equal(5, withVisaCountry.Count);
+        Assert.Contains(withVisaCountry, r => r.Label == "Visa Country" && r.Value == "United Arab Emirates" && r.Emphasize);
     }
 
     [Fact]
