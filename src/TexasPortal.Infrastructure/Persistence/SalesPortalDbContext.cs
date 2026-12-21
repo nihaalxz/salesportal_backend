@@ -257,6 +257,7 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
             entity.Property(e => e.RecipientName).HasColumnName("recipient_name").HasMaxLength(255);
             entity.Property(e => e.RecipientEmail).HasColumnName("recipient_email").HasMaxLength(255);
             entity.Property(e => e.Subject).HasColumnName("subject").HasMaxLength(500).IsRequired();
+            entity.Property(e => e.BodyHtml).HasColumnName("body_html");
             entity.Property(e => e.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
             entity.Property(e => e.ErrorMessage).HasColumnName("error_message").HasMaxLength(1000);
             entity.Property(e => e.SentAt).HasColumnName("sent_at");

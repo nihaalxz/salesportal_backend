@@ -3335,7 +3335,8 @@ public sealed class InternalOperationsController : ControllerBase
                 x.ErrorMessage,
                 x.SentAt,
                 x.CreatedAt,
-                x.UpdatedAt))
+                x.UpdatedAt,
+                x.BodyHtml))
             .ToListAsync(ct);
 
         return Ok(PagedResponse<NotificationEmailLogResponse>.Create(items, totalCount, page, pageSize));

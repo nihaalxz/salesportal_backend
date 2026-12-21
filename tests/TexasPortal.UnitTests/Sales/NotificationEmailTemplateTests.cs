@@ -174,6 +174,83 @@ public class NotificationEmailTemplateTests
             Assert.Equal("Fatima Noor", log.ApplicantNames);
             Assert.Equal("ahmed@example.com", log.RecipientEmail);
             Assert.Contains("SMTP", log.ErrorMessage);
+            Assert.NotNull(log.BodyHtml);
+            Assert.Contains("TXSVISA-77", log.BodyHtml);
+            Assert.Contains("https://admin.texastravelsbh.com/assets/images/texas-logo.png", log.BodyHtml);
+            Assert.DoesNotContain("cid:texas-logo", log.BodyHtml);
+        }
+        finally
+        {
+            NotificationHelper.SmtpServer = prevServer;
+            NotificationHelper.SenderEmail = prevSender;
+        }
+    }
+
+    [Fact]
+    public async Task NotificationEmailValidator_RejectsInvalidAndDummyAndNullMxEmails()
+    {
+        var syntaxBad = await NotificationEmailValidator.ValidateAsync("not-an-email", CancellationToken.None);
+        Assert.False(syntaxBad.IsValid);
+
+        var dummy = await NotificationEmailValidator.ValidateAsync("user@example.com", CancellationToken.None);
+        Assert.False(dummy.IsValid);
+        Assert.Contains("Dummy", dummy.ErrorMessage);
+
+        var nullMx = await NotificationEmailValidator.ValidateAsync(
+            "rahalroad@gdgs.com",
+            CancellationToken.None,
+            (_, _) => Task.FromResult(new DomainMxCheckResult(DomainMxStatus.NullMx)));
+        Assert.False(nullMx.IsValid);
+        Assert.Contains("Null MX", nullMx.ErrorMessage);
+
+        var nxDomain = await NotificationEmailValidator.ValidateAsync(
+            "nobody@nonexistent-xyz-123.com",
+            CancellationToken.None,
+            (_, _) => Task.FromResult(new DomainMxCheckResult(DomainMxStatus.NonExistentDomain)));
+        Assert.False(nxDomain.IsValid);
+        Assert.Contains("NXDOMAIN", nxDomain.ErrorMessage);
+
+        var valid = await NotificationEmailValidator.ValidateAsync(
+            "vijaykumar@gmail.com",
+            CancellationToken.None,
+            (_, _) => Task.FromResult(new DomainMxCheckResult(DomainMxStatus.Valid)));
+        Assert.True(valid.IsValid);
+    }
+
+    [Fact]
+    public async Task SendHeadEmailNotificationAsync_LogsFailedWithPreview_WhenRecipientDomainIsDummy()
+    {
+        using var context = CreateInMemoryDbContext();
+        ISalesPortalDbContext db = context;
+        var prevServer = NotificationHelper.SmtpServer;
+        var prevSender = NotificationHelper.SenderEmail;
+
+        try
+        {
+            NotificationHelper.SmtpServer = "smtp.example.invalid";
+            NotificationHelper.SenderEmail = "noreply@texastravels.bh";
+
+            db.Heads.Add(new Head
+            {
+                Id = 20,
+                FirstName = "Dummy",
+                LastName = "User",
+                Email = "rahal@example.com",
+                MobileNo = "33000001",
+                Address = "Manama",
+                Type = "customer"
+            });
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            await NotificationHelper.SendHeadEmailNotificationAsync(
+                db, 20, null, "receipt", 88, "approved", 45m,
+                "Receipt approved", CancellationToken.None, "TXSRCPT-88", isCreation: false);
+
+            var log = await db.NotificationEmailLogs.SingleAsync();
+            Assert.Equal("Failed", log.Status);
+            Assert.Contains("Dummy", log.ErrorMessage);
+            Assert.NotNull(log.BodyHtml);
+            Assert.Contains("TXSRCPT-88", log.BodyHtml);
         }
         finally
         {

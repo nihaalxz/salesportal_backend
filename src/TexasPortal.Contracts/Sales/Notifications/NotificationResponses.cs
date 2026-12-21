@@ -28,5 +28,6 @@ public record NotificationEmailLogResponse(
     string? ErrorMessage,
     DateTime? SentAt,
     DateTime CreatedAt,
-    DateTime UpdatedAt
+    DateTime UpdatedAt,
+    string? BodyHtml = null
 );

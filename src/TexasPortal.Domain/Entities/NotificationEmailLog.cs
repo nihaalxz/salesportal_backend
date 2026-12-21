@@ -18,6 +18,7 @@ public class NotificationEmailLog
     public string? RecipientName { get; set; }
     public string? RecipientEmail { get; set; }
     public string Subject { get; set; } = string.Empty;
+    public string? BodyHtml { get; set; }
     public string Status { get; set; } = "Pending"; // Pending | Sent | Failed | Skipped
     public string? ErrorMessage { get; set; }
     public DateTime? SentAt { get; set; }

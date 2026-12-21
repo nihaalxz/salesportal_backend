@@ -130,7 +130,8 @@ public static class NotificationHelper
         string subject,
         string status,
         string? errorMessage,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? bodyHtml = null)
     {
         try
         {
@@ -147,6 +148,7 @@ public static class NotificationHelper
                 RecipientName = Truncate(recipientName, 255),
                 RecipientEmail = Truncate(recipientEmail, 255),
                 Subject = Truncate(subject, 500) ?? string.Empty,
+                BodyHtml = bodyHtml,
                 Status = Truncate(status, 32) ?? "Pending",
                 ErrorMessage = Truncate(errorMessage, 1000),
                 SentAt = status == "Sent" ? now : null,
@@ -241,6 +243,27 @@ public static class NotificationHelper
         string introText,
         IReadOnlyList<(string Label, string Value, bool Emphasize)> detailRows,
         string? highlightLabel = null,
+        string? highlightValue = null) =>
+        BuildBrandedEmailContent(
+            categoryLabel,
+            headingText,
+            badgeText,
+            badgeTone,
+            recipientName,
+            introText,
+            detailRows,
+            highlightLabel,
+            highlightValue).Body;
+
+    public static (MimeEntity Body, string PreviewHtml) BuildBrandedEmailContent(
+        string categoryLabel,
+        string headingText,
+        string badgeText,
+        string badgeTone,
+        string recipientName,
+        string introText,
+        IReadOnlyList<(string Label, string Value, bool Emphasize)> detailRows,
+        string? highlightLabel = null,
         string? highlightValue = null)
     {
         var bodyBuilder = new BodyBuilder();
@@ -308,7 +331,7 @@ public static class NotificationHelper
             $"{plainRows}{Environment.NewLine}" +
             $"This is an automated notification. Do not reply to this email.";
 
-        bodyBuilder.HtmlBody = $@"<!DOCTYPE html>
+        var htmlBody = $@"<!DOCTYPE html>
 <html lang=""en"">
 <head>
 <meta charset=""utf-8"">
@@ -373,7 +396,12 @@ public static class NotificationHelper
 </body>
 </html>";
 
-        return bodyBuilder.ToMessageBody();
+        bodyBuilder.HtmlBody = htmlBody;
+        var previewHtml = logoSrc == FallbackRemoteLogoUrl
+            ? htmlBody
+            : htmlBody.Replace($"src=\"{logoSrc}\"", $"src=\"{FallbackRemoteLogoUrl}\"", StringComparison.Ordinal);
+
+        return (bodyBuilder.ToMessageBody(), previewHtml);
     }
 
     public static async Task<string> GetDocumentNumberAsync(
@@ -644,31 +672,60 @@ public static class NotificationHelper
             var headName = recipientName ?? "Valued Customer / Agent";
             var headEmail = recipientEmail;
 
+            var statusDisplay = status.Replace("_", " ").ToUpper();
+            var badgeTone = ResolveStatusTone(status);
+            var headingText = BuildFriendlyHeading(serviceLabel, status, isCreation);
+            var introMessage = isCreation
+                ? $"Your {serviceLabel.ToLower()} request (#{docNo}) has been successfully submitted and is currently being processed."
+                : (badgeTone == "approved"
+                    ? $"Great news! The status of your {serviceLabel.ToLower()} (#{docNo}) has been updated to {statusDisplay}."
+                    : $"The status of your {serviceLabel.ToLower()} (#{docNo}) has been updated to {statusDisplay}.");
+
+            var detailRows = BuildServiceDetailRows(
+                serviceLabel,
+                docNo,
+                details,
+                applicantNames);
+
+            var (emailBody, previewHtml) = BuildBrandedEmailContent(
+                categoryLabel: isCreation ? "New Request Confirmation" : "Service Status Update",
+                headingText: headingText,
+                badgeText: statusDisplay,
+                badgeTone: badgeTone,
+                recipientName: headName,
+                introText: introMessage,
+                detailRows: detailRows,
+                highlightLabel: "Total Amount",
+                highlightValue: $"{amount:N3} BHD");
+
             if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
             {
                 await CreateEmailLogAsync(
                     db, null, serviceType, serviceId, docNo, applicantNames, status,
                     recipientType, headName, headEmail, eventSubject,
-                    "Skipped", "SMTP server or sender email is not configured.", ct);
+                    "Skipped", "SMTP server or sender email is not configured.", ct, previewHtml);
+                return;
+            }
+
+            var validation = await NotificationEmailValidator.ValidateAsync(headEmail, ct);
+            if (!validation.IsValid)
+            {
+                await CreateEmailLogAsync(
+                    db, null, serviceType, serviceId, docNo, applicantNames, status,
+                    recipientType, headName, headEmail, eventSubject,
+                    "Failed", validation.ErrorMessage ?? "Invalid recipient email address.", ct, previewHtml);
                 return;
             }
 
             var logId = await CreateEmailLogAsync(
                 db, null, serviceType, serviceId, docNo, applicantNames, status,
                 recipientType, headName, headEmail, eventSubject,
-                "Pending", null, ct);
+                "Pending", null, ct, previewHtml);
 
             var capturedHeadName = headName;
             var capturedHeadEmail = headEmail;
-            var capturedDocNo = docNo;
-            var capturedStatus = status;
-            var capturedAmount = amount;
-            var capturedDetails = details;
-            var capturedSvcType = serviceType;
-            var capturedServiceLabel = serviceLabel;
             var capturedSubject = eventSubject;
-            var capturedIsCreation = isCreation;
-            var capturedApplicantNames = applicantNames;
+            var capturedEmailBody = emailBody;
             var capturedLogId = logId;
 
             _ = Task.Run(async () =>
@@ -679,32 +736,7 @@ public static class NotificationHelper
                     emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
                     emailMsg.To.Add(new MailboxAddress(capturedHeadName, capturedHeadEmail));
                     emailMsg.Subject = capturedSubject;
-
-                    var statusDisplay = capturedStatus.Replace("_", " ").ToUpper();
-                    var badgeTone = ResolveStatusTone(capturedStatus);
-                    var headingText = BuildFriendlyHeading(capturedServiceLabel, capturedStatus, capturedIsCreation);
-                    var introMessage = capturedIsCreation
-                        ? $"Your {capturedServiceLabel.ToLower()} request (#{capturedDocNo}) has been successfully submitted and is currently being processed."
-                        : (badgeTone == "approved"
-                            ? $"Great news! The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}."
-                            : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}.");
-
-                    var detailRows = BuildServiceDetailRows(
-                        capturedServiceLabel,
-                        capturedDocNo,
-                        capturedDetails,
-                        capturedApplicantNames);
-
-                    emailMsg.Body = BuildBrandedEmailBody(
-                        categoryLabel: capturedIsCreation ? "New Request Confirmation" : "Service Status Update",
-                        headingText: headingText,
-                        badgeText: statusDisplay,
-                        badgeTone: badgeTone,
-                        recipientName: capturedHeadName,
-                        introText: introMessage,
-                        detailRows: detailRows,
-                        highlightLabel: "Total Amount",
-                        highlightValue: $"{capturedAmount:N3} BHD");
+                    emailMsg.Body = capturedEmailBody;
 
                     using var client = new SmtpClient();
                     var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
@@ -844,32 +876,51 @@ public static class NotificationHelper
             return;
         }
 
+        var statusText = status.Replace("_", " ").ToUpper();
+        var badgeTone = ResolveStatusTone(status);
+        var formattedServiceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceLabel);
+        var headingText = BuildFriendlyHeading(formattedServiceLabel, status, isCreation: false);
+        var detailRows = BuildServiceDetailRows(formattedServiceLabel, docNo, details, applicantNames);
+        var (salesmanEmailBody, salesmanPreviewHtml) = BuildBrandedEmailContent(
+            categoryLabel: "Service Status Update",
+            headingText: headingText,
+            badgeText: statusText,
+            badgeTone: badgeTone,
+            recipientName: recipientName ?? "",
+            introText: message,
+            detailRows: detailRows,
+            highlightLabel: "Total Amount",
+            highlightValue: $"{amount:N3} BHD");
+
         if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
         {
             await CreateEmailLogAsync(
                 db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
                 "Salesman", recipientName, recipientEmail, emailSubject,
-                "Skipped", "SMTP server or sender email is not configured.", ct);
+                "Skipped", "SMTP server or sender email is not configured.", ct, salesmanPreviewHtml);
+            return;
+        }
+
+        var salesmanValidation = await NotificationEmailValidator.ValidateAsync(recipientEmail, ct);
+        if (!salesmanValidation.IsValid)
+        {
+            await CreateEmailLogAsync(
+                db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
+                "Salesman", recipientName, recipientEmail, emailSubject,
+                "Failed", salesmanValidation.ErrorMessage ?? "Invalid recipient email address.", ct, salesmanPreviewHtml);
             return;
         }
 
         var salesmanLogId = await CreateEmailLogAsync(
             db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
             "Salesman", recipientName, recipientEmail, emailSubject,
-            "Pending", null, ct);
+            "Pending", null, ct, salesmanPreviewHtml);
 
         {
-            var capturedTitle   = title;
-            var capturedMessage = message;
-            var capturedDocNo   = docNo;
-            var capturedStatus  = status;
-            var capturedAmount  = amount;
-            var capturedDetails = details;
-            var capturedSvcType = serviceType;
-            var capturedSvcId   = serviceId;
             var capturedName    = recipientName ?? "";
             var capturedEmail   = recipientEmail;
-            var capturedApplicantNames = applicantNames;
+            var capturedSubject = emailSubject;
+            var capturedBody    = salesmanEmailBody;
             var capturedLogId   = salesmanLogId;
 
             // Fire-and-forget on a thread pool thread; DbContext is NOT used here.
@@ -877,14 +928,10 @@ public static class NotificationHelper
             {
                 try
                 {
-                    await SendEmailNotificationAsync(
+                    await SendPreparedEmailNotificationAsync(
                         capturedName, capturedEmail,
-                        capturedTitle, capturedMessage,
-                        capturedSvcType, capturedSvcId,
-                        capturedDocNo, capturedStatus,
-                        capturedAmount, capturedDetails,
-                        capturedApplicantNames, capturedLogId,
-                        CancellationToken.None);
+                        capturedSubject, capturedBody,
+                        capturedLogId, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {
@@ -895,18 +942,11 @@ public static class NotificationHelper
         }
     }
 
-    private static async Task SendEmailNotificationAsync(
+    private static async Task SendPreparedEmailNotificationAsync(
         string userName,
         string userEmail,
-        string title,
-        string message,
-        string serviceType,
-        long serviceId,
-        string docNo,
-        string status,
-        decimal amount,
-        string details,
-        string? applicantNames,
+        string subject,
+        MimeEntity body,
         long? logId,
         CancellationToken ct)
     {
@@ -919,25 +959,8 @@ public static class NotificationHelper
         var emailMsg = new MimeMessage();
         emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
         emailMsg.To.Add(new MailboxAddress(userName, userEmail));
-        emailMsg.Subject = $"[Texas Travels] {title}";
-
-        var statusText = status.Replace("_", " ").ToUpper();
-        var badgeTone = ResolveStatusTone(status);
-        var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
-        var headingText = BuildFriendlyHeading(serviceLabel, status, isCreation: false);
-
-        var detailRows = BuildServiceDetailRows(serviceLabel, docNo, details, applicantNames);
-
-        emailMsg.Body = BuildBrandedEmailBody(
-            categoryLabel: "Service Status Update",
-            headingText: headingText,
-            badgeText: statusText,
-            badgeTone: badgeTone,
-            recipientName: userName,
-            introText: message,
-            detailRows: detailRows,
-            highlightLabel: "Total Amount",
-            highlightValue: $"{amount:N3} BHD");
+        emailMsg.Subject = subject;
+        emailMsg.Body = body;
 
         using var client = new SmtpClient();
         var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
@@ -949,7 +972,7 @@ public static class NotificationHelper
         await client.SendAsync(emailMsg, ct);
         await client.DisconnectAsync(true, ct);
         await UpdateEmailLogStatusAsync(logId, "Sent", null, DateTime.UtcNow);
-        Console.WriteLine($"[SMTP SENT] Salesman status notification sent to {userEmail} ([Texas Travels] {title})");
+        Console.WriteLine($"[SMTP SENT] Salesman status notification sent to {userEmail} ({subject})");
     }
 
     public static async Task SendLeadReminderNotificationAsync(
@@ -1001,25 +1024,6 @@ public static class NotificationHelper
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
-            {
-                await CreateEmailLogAsync(
-                    db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
-                    "LeadOwner", user.Name, user.Email, emailSubject,
-                    "Skipped", "SMTP server or sender email is not configured.", ct);
-                return;
-            }
-
-            logId = await CreateEmailLogAsync(
-                db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
-                "LeadOwner", user.Name, user.Email, emailSubject,
-                "Pending", null, ct);
-
-            var emailMsg = new MimeMessage();
-            emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
-            emailMsg.To.Add(new MailboxAddress(user.Name, user.Email));
-            emailMsg.Subject = emailSubject;
-
             var leadRows = new List<(string Label, string Value, bool Emphasize)>
             {
                 ("Prospect Name", lead.Name, true),
@@ -1029,7 +1033,7 @@ public static class NotificationHelper
                 ("Description / Notes", string.IsNullOrWhiteSpace(lead.Description) ? "No description provided." : lead.Description, false)
             };
 
-            emailMsg.Body = BuildBrandedEmailBody(
+            var (leadEmailBody, leadPreviewHtml) = BuildBrandedEmailContent(
                 categoryLabel: "CRM Follow-Up Alert",
                 headingText: "Lead Follow-up Reminder",
                 badgeText: "REMINDER DUE TODAY",
@@ -1037,6 +1041,36 @@ public static class NotificationHelper
                 recipientName: user.Name,
                 introText: $"This is an automated reminder to follow up with your sales prospect {lead.Name}.",
                 detailRows: leadRows);
+
+            if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
+            {
+                await CreateEmailLogAsync(
+                    db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                    "LeadOwner", user.Name, user.Email, emailSubject,
+                    "Skipped", "SMTP server or sender email is not configured.", ct, leadPreviewHtml);
+                return;
+            }
+
+            var leadEmailValidation = await NotificationEmailValidator.ValidateAsync(user.Email, ct);
+            if (!leadEmailValidation.IsValid)
+            {
+                await CreateEmailLogAsync(
+                    db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                    "LeadOwner", user.Name, user.Email, emailSubject,
+                    "Failed", leadEmailValidation.ErrorMessage ?? "Invalid recipient email address.", ct, leadPreviewHtml);
+                return;
+            }
+
+            logId = await CreateEmailLogAsync(
+                db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                "LeadOwner", user.Name, user.Email, emailSubject,
+                "Pending", null, ct, leadPreviewHtml);
+
+            var emailMsg = new MimeMessage();
+            emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
+            emailMsg.To.Add(new MailboxAddress(user.Name, user.Email));
+            emailMsg.Subject = emailSubject;
+            emailMsg.Body = leadEmailBody;
 
             using var client = new SmtpClient();
             var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;

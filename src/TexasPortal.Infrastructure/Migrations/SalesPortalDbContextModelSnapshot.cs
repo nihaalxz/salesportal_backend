@@ -1935,6 +1935,10 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("nvarchar(500)")
                         .HasColumnName("applicant_names");
 
+                    b.Property<string>("BodyHtml")
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("body_html");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2")
                         .HasColumnName("created_at");
