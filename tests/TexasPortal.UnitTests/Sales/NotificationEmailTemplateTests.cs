@@ -258,4 +258,62 @@ public class NotificationEmailTemplateTests
             NotificationHelper.SenderEmail = prevSender;
         }
     }
+
+    [Fact]
+    public async Task CreateStatusChangedNotificationAsync_IncludesApplicantHeadAndVisaCountryInPayload()
+    {
+        using var context = CreateInMemoryDbContext();
+        ISalesPortalDbContext db = context;
+
+        db.Heads.Add(new Head
+        {
+            Id = 31,
+            FirstName = "Jameel",
+            LastName = "Khan",
+            Email = "jameel@gmail.com",
+            MobileNo = "33112233",
+            Address = "Manama",
+            Type = "customer"
+        });
+        db.SalesVisaApplications.Add(new SalesVisaApplication
+        {
+            Id = 77,
+            DocumentNumber = "TXSVISA231289",
+            UserId = 10,
+            CountryId = 5,
+            VisaPackId = 1,
+            VisaPackName = "14 - DAYS VISIT VISA SINGLE ENTRY",
+            ClientType = "customer",
+            HeadId = 31,
+            PayableAmount = 13m,
+            ProcessingStatus = "approved",
+            PaymentStatus = "paid"
+        });
+        db.SalesVisaApplicants.Add(new SalesVisaApplicant
+        {
+            Id = 1,
+            SalesVisaApplicationId = 77,
+            FName = "Amina",
+            LName = "Noor"
+        });
+        await db.SaveChangesAsync(CancellationToken.None);
+
+        var visaCountryMap = new Dictionary<long, string> { [5] = "United Arab Emirates" };
+        var ctx = await NotificationHelper.ResolveServiceNotificationContextAsync(
+            db, "visa_application", 77, CancellationToken.None, null, visaCountryMap);
+
+        Assert.Equal("TXSVISA231289", ctx.DocumentNumber);
+        Assert.Equal("Amina Noor", ctx.ApplicantName);
+        Assert.Equal("Jameel Khan", ctx.HeadName);
+        Assert.Equal("United Arab Emirates", ctx.Country);
+
+        await NotificationHelper.CreateStatusChangedNotificationAsync(
+            db, 10, "visa_application", 77, "approved", 13m,
+            "14 - DAYS VISIT VISA SINGLE ENTRY", CancellationToken.None, "TXSVISA231289");
+
+        var saved = await db.Notifications.SingleAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(saved.Data);
+        Assert.Equal("Amina Noor", json.RootElement.GetProperty("applicantName").GetString());
+        Assert.Equal("Jameel Khan", json.RootElement.GetProperty("headName").GetString());
+    }
 }

@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using TexasPortal.Application.Common.Interfaces;
 using TexasPortal.Application.Persistence;
+using TexasPortal.Application.Sales.Notifications;
+using TexasPortal.Application.Sales.Queries;
 using TexasPortal.Contracts.Sales.Notifications;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -60,8 +62,12 @@ public sealed class NotificationsController : ControllerBase
             ))
             .ToListAsync(ct);
 
-        // Patch legacy notifications: resolve document numbers for any entry
-        // that still stores a raw numeric ID (e.g. "#27") in the message.
+        // Patch legacy and existing notifications: resolve document numbers and rich metadata
+        // (applicantName, headName, country) for booking notifications when missing.
+        var agentsApiClient = HttpContext.RequestServices.GetService<IAgentsApiClient>();
+        Dictionary<long, string>? visaCountryMap = null;
+        var contextCache = new Dictionary<(string ServiceType, long ServiceId), NotificationHelper.ServiceNotificationContext>();
+
         var patched = new List<NotificationResponse>(list.Count);
         foreach (var notif in list)
         {
@@ -74,35 +80,100 @@ public sealed class NotificationsController : ControllerBase
                     && docNumProp.ValueKind == System.Text.Json.JsonValueKind.String
                     && !string.IsNullOrWhiteSpace(docNumProp.GetString());
 
-                if (!hasDocNum
-                    && root.TryGetProperty("serviceType", out var stProp)
+                var hasApplicant = root.TryGetProperty("applicantName", out var appProp)
+                    && appProp.ValueKind == System.Text.Json.JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(appProp.GetString());
+
+                var hasHead = root.TryGetProperty("headName", out var headProp)
+                    && headProp.ValueKind == System.Text.Json.JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(headProp.GetString());
+
+                var hasCountry = root.TryGetProperty("country", out var countryProp)
+                    && countryProp.ValueKind == System.Text.Json.JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(countryProp.GetString());
+
+                if (root.TryGetProperty("serviceType", out var stProp)
                     && root.TryGetProperty("serviceId", out var sidProp)
                     && sidProp.TryGetInt64(out var serviceId))
                 {
                     var serviceType = stProp.GetString() ?? "";
-                    var resolvedDocNo = await TexasPortal.Application.Sales.Notifications.NotificationHelper
-                        .GetDocumentNumberAsync(_db, serviceType, serviceId, ct);
+                    var normalizedType = serviceType.Trim().ToLowerInvariant();
+                    var needsEnrichment = normalizedType != "lead_reminder" && (!hasDocNum || !hasApplicant || !hasHead || !hasCountry);
 
-                    // Re-serialize the payload with the resolved document number,
-                    // and update the message text to replace "#<id>" with "#<docNo>".
-                    var rawId = $"#{serviceId}";
-                    var docDisplay = resolvedDocNo.StartsWith("#") ? resolvedDocNo : $"#{resolvedDocNo}";
-
-                    var patchedData = new Dictionary<string, object?>();
-                    foreach (var prop in root.EnumerateObject())
+                    if (needsEnrichment)
                     {
-                        if (prop.Name == "message" && prop.Value.ValueKind == System.Text.Json.JsonValueKind.String)
-                            patchedData[prop.Name] = prop.Value.GetString()!.Replace(rawId, docDisplay);
-                        else
-                            patchedData[prop.Name] = prop.Value.Clone();
-                    }
-                    patchedData["documentNumber"] = resolvedDocNo;
+                        var isVisa = normalizedType is "visa_application" or "visa" or "visas";
+                        if (isVisa && !hasCountry && visaCountryMap == null && agentsApiClient != null)
+                        {
+                            visaCountryMap = new Dictionary<long, string>();
+                            try
+                            {
+                                var countries = await agentsApiClient.GetVisaCountriesAsync(ct);
+                                if (countries != null)
+                                {
+                                    foreach (var c in countries) visaCountryMap[c.Id] = c.Name;
+                                }
+                            }
+                            catch
+                            {
+                                // Fallback silently if master API is unavailable
+                            }
+                        }
 
-                    var newData = System.Text.Json.JsonSerializer.Serialize(patchedData);
-                    patched.Add(new NotificationResponse(
-                        notif.Id, notif.Type, notif.NotifiableType, notif.NotifiableId,
-                        newData, notif.ReadAt, notif.CreatedAt));
-                    continue;
+                        var cacheKey = (normalizedType, serviceId);
+                        if (!contextCache.TryGetValue(cacheKey, out var ctx))
+                        {
+                            ctx = await NotificationHelper.ResolveServiceNotificationContextAsync(
+                                _db,
+                                serviceType,
+                                serviceId,
+                                ct,
+                                agentsApiClient,
+                                visaCountryMap);
+                            contextCache[cacheKey] = ctx;
+                        }
+
+                        var resolvedDocNo = !hasDocNum
+                            ? (!string.IsNullOrWhiteSpace(ctx.DocumentNumber) ? ctx.DocumentNumber : await NotificationHelper.GetDocumentNumberAsync(_db, serviceType, serviceId, ct))
+                            : null;
+
+                        var changed = !hasDocNum
+                            || (!hasApplicant && !string.IsNullOrWhiteSpace(ctx.ApplicantName))
+                            || (!hasHead && !string.IsNullOrWhiteSpace(ctx.HeadName))
+                            || (!hasCountry && !string.IsNullOrWhiteSpace(ctx.Country));
+
+                        if (changed)
+                        {
+                            var rawId = $"#{serviceId}";
+                            var docDisplay = !string.IsNullOrWhiteSpace(resolvedDocNo)
+                                ? (resolvedDocNo.StartsWith("#") ? resolvedDocNo : $"#{resolvedDocNo}")
+                                : null;
+
+                            var patchedData = new Dictionary<string, object?>();
+                            foreach (var prop in root.EnumerateObject())
+                            {
+                                if (prop.Name == "message" && docDisplay != null && prop.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                                    patchedData[prop.Name] = prop.Value.GetString()!.Replace(rawId, docDisplay);
+                                else
+                                    patchedData[prop.Name] = prop.Value.Clone();
+                            }
+
+                            if (!hasDocNum && !string.IsNullOrWhiteSpace(resolvedDocNo))
+                                patchedData["documentNumber"] = resolvedDocNo;
+                            if (!hasApplicant && !string.IsNullOrWhiteSpace(ctx.ApplicantName))
+                                patchedData["applicantName"] = ctx.ApplicantName;
+                            if (!hasHead && !string.IsNullOrWhiteSpace(ctx.HeadName))
+                                patchedData["headName"] = ctx.HeadName;
+                            if (!hasCountry && !string.IsNullOrWhiteSpace(ctx.Country))
+                                patchedData["country"] = ctx.Country;
+
+                            var newData = System.Text.Json.JsonSerializer.Serialize(patchedData);
+                            patched.Add(new NotificationResponse(
+                                notif.Id, notif.Type, notif.NotifiableType, notif.NotifiableId,
+                                newData, notif.ReadAt, notif.CreatedAt));
+                            continue;
+                        }
+                    }
                 }
             }
             catch { /* malformed JSON – return as-is */ }

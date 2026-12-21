@@ -15,6 +15,7 @@ using MailKit.Net.Smtp;
 using MimeKit;
 using MailKit.Security;
 using TexasPortal.Application.Persistence;
+using TexasPortal.Application.Sales.Queries;
 using TexasPortal.Domain.Entities;
 
 namespace TexasPortal.Application.Sales.Notifications;
@@ -404,6 +405,342 @@ public static class NotificationHelper
         return (bodyBuilder.ToMessageBody(), previewHtml);
     }
 
+    public sealed record ServiceNotificationContext(
+        string? DocumentNumber,
+        string? ApplicantName,
+        string? HeadName,
+        string? Country);
+
+    public static async Task<ServiceNotificationContext> ResolveServiceNotificationContextAsync(
+        ISalesPortalDbContext db,
+        string serviceType,
+        long serviceId,
+        CancellationToken ct,
+        IAgentsApiClient? agentsApiClient = null,
+        IReadOnlyDictionary<long, string>? visaCountryMap = null)
+    {
+        var type = (serviceType ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(type) || serviceId <= 0 || type == "lead_reminder")
+        {
+            return new ServiceNotificationContext(null, null, null, null);
+        }
+
+        try
+        {
+            switch (type)
+            {
+                case "visa_application":
+                case "visa":
+                case "visas":
+                {
+                    var v = await db.SalesVisaApplications.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.CountryId,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (v == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var applicantName = await GetVisaApplicantNamesAsync(db, serviceId, ct);
+                    var headName = string.Join(" ", new[] { v.HeadFirst, v.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName))
+                    {
+                        headName = await ResolveFallbackHeadOrAgentNameAsync(db, v.HeadId, v.AgentId, v.Agent, ct);
+                    }
+
+                    string? country = null;
+                    if (visaCountryMap != null && visaCountryMap.TryGetValue(v.CountryId, out var mappedCountry))
+                    {
+                        country = mappedCountry;
+                    }
+                    else
+                    {
+                        var resolvedClient = agentsApiClient;
+                        IServiceScope? tempScope = null;
+                        try
+                        {
+                            if (resolvedClient == null && ScopeFactory != null)
+                            {
+                                tempScope = ScopeFactory.CreateScope();
+                                resolvedClient = tempScope.ServiceProvider.GetService<IAgentsApiClient>();
+                            }
+                            if (resolvedClient != null)
+                            {
+                                var countries = await resolvedClient.GetVisaCountriesAsync(ct);
+                                country = countries?.FirstOrDefault(c => c.Id == v.CountryId)?.Name;
+                            }
+                        }
+                        catch
+                        {
+                            // Fallback silently when master API is unavailable
+                        }
+                        finally
+                        {
+                            tempScope?.Dispose();
+                        }
+                    }
+
+                    return new ServiceNotificationContext(
+                        v.DocumentNumber,
+                        applicantName,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        string.IsNullOrWhiteSpace(country) ? null : country);
+                }
+
+                case "flight_booking":
+                case "flights":
+                case "flight":
+                {
+                    var f = await db.FlightBookings.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.FromLocation,
+                            x.ToLocation,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null,
+                            Passengers = x.Passengers.OrderBy(p => p.Id).Select(p => p.PassengerName).ToList()
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (f == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var paxNames = f.Passengers.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var applicantName = paxNames.Count > 0 ? string.Join(", ", paxNames) : null;
+                    var headName = string.Join(" ", new[] { f.HeadFirst, f.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, f.HeadId, f.AgentId, f.Agent, ct);
+                    var route = !string.IsNullOrWhiteSpace(f.FromLocation) || !string.IsNullOrWhiteSpace(f.ToLocation)
+                        ? $"{f.FromLocation} -> {f.ToLocation}".Trim()
+                        : null;
+
+                    return new ServiceNotificationContext(f.DocumentNumber, applicantName, string.IsNullOrWhiteSpace(headName) ? null : headName, route);
+                }
+
+                case "hotel_booking":
+                case "hotels":
+                case "hotel":
+                {
+                    var ht = await db.HotelBookings.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.GuestName,
+                            x.Country,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (ht == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { ht.HeadFirst, ht.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, ht.HeadId, ht.AgentId, ht.Agent, ct);
+
+                    return new ServiceNotificationContext(
+                        ht.DocumentNumber,
+                        string.IsNullOrWhiteSpace(ht.GuestName) ? null : ht.GuestName,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        string.IsNullOrWhiteSpace(ht.Country) ? null : ht.Country);
+                }
+
+                case "vfs_appointment":
+                case "vfs":
+                {
+                    var vfs = await db.VfsAppointments.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.Name,
+                            x.Country,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (vfs == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { vfs.HeadFirst, vfs.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, vfs.HeadId, vfs.AgentId, vfs.Agent, ct);
+
+                    return new ServiceNotificationContext(
+                        vfs.DocumentNumber,
+                        string.IsNullOrWhiteSpace(vfs.Name) ? null : vfs.Name,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        string.IsNullOrWhiteSpace(vfs.Country) ? null : vfs.Country);
+                }
+
+                case "holiday_package":
+                case "holidays":
+                case "holiday":
+                {
+                    var hl = await db.HolidayPackages.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.PassengerName,
+                            x.Country,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (hl == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { hl.HeadFirst, hl.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, hl.HeadId, hl.AgentId, hl.Agent, ct);
+
+                    return new ServiceNotificationContext(
+                        hl.DocumentNumber,
+                        string.IsNullOrWhiteSpace(hl.PassengerName) ? null : hl.PassengerName,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        string.IsNullOrWhiteSpace(hl.Country) ? null : hl.Country);
+                }
+
+                case "transportation":
+                case "transport":
+                {
+                    var tr = await db.Transportations.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.Name,
+                            x.Pickup,
+                            x.Drop,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (tr == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { tr.HeadFirst, tr.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, tr.HeadId, tr.AgentId, tr.Agent, ct);
+                    var route = !string.IsNullOrWhiteSpace(tr.Pickup) || !string.IsNullOrWhiteSpace(tr.Drop)
+                        ? $"{tr.Pickup} -> {tr.Drop}".Trim()
+                        : null;
+
+                    return new ServiceNotificationContext(
+                        tr.DocumentNumber,
+                        string.IsNullOrWhiteSpace(tr.Name) ? null : tr.Name,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        route);
+                }
+
+                case "other_service":
+                case "other-services":
+                case "other":
+                {
+                    var ot = await db.OtherServices.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            x.DocumentNumber,
+                            x.Name,
+                            x.ServiceName,
+                            x.Agent,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (ot == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { ot.HeadFirst, ot.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, ot.HeadId, ot.AgentId, ot.Agent, ct);
+
+                    return new ServiceNotificationContext(
+                        ot.DocumentNumber,
+                        string.IsNullOrWhiteSpace(ot.Name) ? null : ot.Name,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        string.IsNullOrWhiteSpace(ot.ServiceName) ? null : ot.ServiceName);
+                }
+
+                case "receipt":
+                case "receipts":
+                {
+                    var rc = await db.Receipts.AsNoTracking()
+                        .Where(x => x.Id == serviceId)
+                        .Select(x => new
+                        {
+                            DocNo = x.DocumentNumber ?? x.ReceiptId,
+                            x.HeadId,
+                            x.AgentId,
+                            HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                            HeadLast = x.Head != null ? x.Head.LastName : null
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (rc == null) return new ServiceNotificationContext(null, null, null, null);
+
+                    var headName = string.Join(" ", new[] { rc.HeadFirst, rc.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(headName)) headName = await ResolveFallbackHeadOrAgentNameAsync(db, rc.HeadId, rc.AgentId, null, ct);
+
+                    return new ServiceNotificationContext(rc.DocNo, null, string.IsNullOrWhiteSpace(headName) ? null : headName, null);
+                }
+            }
+        }
+        catch
+        {
+            // Return empty context on transient DB failure
+        }
+
+        return new ServiceNotificationContext(null, null, null, null);
+    }
+
+    private static async Task<string?> ResolveFallbackHeadOrAgentNameAsync(
+        ISalesPortalDbContext db,
+        long? headId,
+        long? agentId,
+        string? fallbackAgentName,
+        CancellationToken ct)
+    {
+        var lookupId = headId ?? agentId;
+        if (lookupId.HasValue && lookupId.Value > 0)
+        {
+            var head = await db.Heads.AsNoTracking()
+                .Where(h => h.Id == lookupId.Value)
+                .Select(h => new { h.FirstName, h.LastName })
+                .FirstOrDefaultAsync(ct);
+            if (head != null)
+            {
+                var full = string.Join(" ", new[] { head.FirstName, head.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                if (!string.IsNullOrWhiteSpace(full)) return full;
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(fallbackAgentName) ? fallbackAgentName.Trim() : null;
+    }
+
     public static async Task<string> GetDocumentNumberAsync(
         ISalesPortalDbContext db,
         string serviceType,
@@ -774,10 +1111,20 @@ public static class NotificationHelper
         CancellationToken ct,
         string? documentNumber = null)
     {
+        var context = await ResolveServiceNotificationContextAsync(db, serviceType, serviceId, ct);
+
         var docNo = documentNumber;
         if (string.IsNullOrWhiteSpace(docNo))
         {
-            docNo = await GetDocumentNumberAsync(db, serviceType, serviceId, ct);
+            docNo = !string.IsNullOrWhiteSpace(context.DocumentNumber)
+                ? context.DocumentNumber
+                : await GetDocumentNumberAsync(db, serviceType, serviceId, ct);
+        }
+
+        var applicantNames = context.ApplicantName;
+        if (string.IsNullOrWhiteSpace(applicantNames) && IsVisaServiceType(serviceType))
+        {
+            applicantNames = await GetVisaApplicantNamesAsync(db, serviceId, ct);
         }
 
         var docDisplay = docNo.StartsWith("#") ? docNo : $"#{docNo}";
@@ -818,6 +1165,9 @@ public static class NotificationHelper
             status = status,
             amount = amount,
             details = details,
+            applicantName = applicantNames,
+            headName = context.HeadName,
+            country = context.Country,
             createdAt = DateTime.UtcNow
         };
 
@@ -840,12 +1190,6 @@ public static class NotificationHelper
         if (!ShouldSendEmailForEvent(serviceType, status, isCreation: false))
         {
             return;
-        }
-
-        string? applicantNames = null;
-        if (IsVisaServiceType(serviceType))
-        {
-            applicantNames = await GetVisaApplicantNamesAsync(db, serviceId, ct);
         }
 
         // Also trigger Head email notification (Agent or Customer)
