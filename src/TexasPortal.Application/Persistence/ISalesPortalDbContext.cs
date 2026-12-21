@@ -41,6 +41,7 @@ public interface ISalesPortalDbContext : IDisposable
     DbSet<GovtFeePaymentLink> GovtFeePaymentLinks { get; }
     DbSet<HolidayPackageDocument> HolidayPackageDocuments { get; }
     DbSet<Notification> Notifications { get; }
+    DbSet<NotificationEmailLog> NotificationEmailLogs { get; }
     DbSet<IdempotencyRecord> IdempotencyRecords { get; }
     DbSet<OutboxMessage> OutboxMessages { get; }
     DbSet<CreditReceivable> CreditReceivables { get; }

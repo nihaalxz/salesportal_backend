@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using MailKit.Net.Smtp;
 using MimeKit;
 using MailKit.Security;
@@ -27,6 +28,7 @@ public static class NotificationHelper
     public static bool EnableSsl { get; set; } = true;
     public static string AccountsPortalBaseUrl { get; set; } = "https://accountstexas.runasp.net";
     public static string AccountsPortalApiKey { get; set; } = "tx_secure_service_key_999_32chars_long";
+    public static IServiceScopeFactory? ScopeFactory { get; set; }
 
     private const string EmbeddedEmailLogoResourceName = "TexasPortal.Application.Assets.texas-logo-email.png";
     private const string FallbackRemoteLogoUrl = "https://admin.texastravelsbh.com/assets/images/texas-logo.png";
@@ -51,6 +53,146 @@ public static class NotificationHelper
             // Fall back to remote URL when embedded resource is unavailable
         }
         return null;
+    }
+
+    private static bool IsVisaServiceType(string? serviceType)
+    {
+        var type = (serviceType ?? string.Empty).Trim().ToLowerInvariant();
+        return type is "visa_application" or "visa" or "visas";
+    }
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        return value.Length <= maxLength ? value : value[..maxLength];
+    }
+
+    public static async Task<string?> GetVisaApplicantNamesAsync(
+        ISalesPortalDbContext db,
+        long visaApplicationId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var applicants = await db.SalesVisaApplicants
+                .AsNoTracking()
+                .Where(a => a.SalesVisaApplicationId == visaApplicationId)
+                .OrderBy(a => a.Id)
+                .Select(a => new { a.FName, a.LName })
+                .ToListAsync(ct);
+
+            var names = applicants
+                .Select(a => string.Join(" ", new[] { a.FName, a.LName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return names.Count > 0 ? string.Join(", ", names) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static List<(string Label, string Value, bool Emphasize)> BuildServiceDetailRows(
+        string serviceLabel,
+        string docNo,
+        string? details,
+        string? applicantNames = null)
+    {
+        var rows = new List<(string Label, string Value, bool Emphasize)>
+        {
+            ("Service Type", serviceLabel, false),
+            ("Document Number", docNo, true)
+        };
+
+        if (!string.IsNullOrWhiteSpace(applicantNames))
+        {
+            rows.Add(("Applicant(s)", applicantNames, true));
+        }
+
+        rows.Add(("Details", string.IsNullOrWhiteSpace(details) ? "—" : details, false));
+        return rows;
+    }
+
+    private static async Task<long?> CreateEmailLogAsync(
+        ISalesPortalDbContext db,
+        string? notificationId,
+        string serviceType,
+        long serviceId,
+        string? docNo,
+        string? applicantNames,
+        string triggerEvent,
+        string recipientType,
+        string? recipientName,
+        string? recipientEmail,
+        string subject,
+        string status,
+        string? errorMessage,
+        CancellationToken ct)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            var log = new NotificationEmailLog
+            {
+                NotificationId = Truncate(notificationId, 64),
+                ServiceType = Truncate(serviceType, 64) ?? "unknown",
+                ServiceId = serviceId,
+                DocumentNumber = Truncate(docNo, 64),
+                ApplicantNames = Truncate(applicantNames, 500),
+                TriggerEvent = Truncate(triggerEvent, 64) ?? "updated",
+                RecipientType = Truncate(recipientType, 32) ?? "Unknown",
+                RecipientName = Truncate(recipientName, 255),
+                RecipientEmail = Truncate(recipientEmail, 255),
+                Subject = Truncate(subject, 500) ?? string.Empty,
+                Status = Truncate(status, 32) ?? "Pending",
+                ErrorMessage = Truncate(errorMessage, 1000),
+                SentAt = status == "Sent" ? now : null,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.NotificationEmailLogs.Add(log);
+            await db.SaveChangesAsync(ct);
+            return log.Id;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EMAIL LOG ERROR] Failed to create email log: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static async Task UpdateEmailLogStatusAsync(
+        long? logId,
+        string status,
+        string? errorMessage,
+        DateTime? sentAt)
+    {
+        if (!logId.HasValue || ScopeFactory == null) return;
+
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<ISalesPortalDbContext>();
+            if (db == null) return;
+
+            var log = await db.NotificationEmailLogs.FirstOrDefaultAsync(x => x.Id == logId.Value, CancellationToken.None);
+            if (log == null) return;
+
+            log.Status = Truncate(status, 32) ?? log.Status;
+            log.ErrorMessage = Truncate(errorMessage, 1000);
+            log.SentAt = sentAt ?? log.SentAt;
+            log.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EMAIL LOG ERROR] Failed to update email log #{logId.Value}: {ex.Message}");
+        }
     }
 
     private static string ResolveStatusTone(string? status)
@@ -409,7 +551,8 @@ public static class NotificationHelper
         string details,
         CancellationToken ct,
         string? documentNumber = null,
-        bool isCreation = false)
+        bool isCreation = false,
+        string? applicantNames = null)
     {
         try
         {
@@ -427,6 +570,7 @@ public static class NotificationHelper
 
             string? recipientEmail = null;
             string? recipientName = null;
+            string recipientType = agentId.HasValue && !headId.HasValue ? "Agent" : "Head";
 
             // 1. Check local db.Heads table for Head or Agent entity
             Head? head = null;
@@ -437,15 +581,23 @@ public static class NotificationHelper
             if (head == null && agentId.HasValue)
             {
                 head = await db.Heads.AsNoTracking().FirstOrDefaultAsync(h => h.Id == agentId.Value && h.DeletedAt == null, ct);
+                if (head != null) recipientType = string.Equals(head.Type, "agent", StringComparison.OrdinalIgnoreCase) ? "Agent" : "Head";
             }
 
-            if (head != null && !string.IsNullOrWhiteSpace(head.Email))
+            if (head != null)
             {
-                recipientEmail = head.Email.Trim();
-                recipientName = string.Join(" ", new[] { head.FirstName, head.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
-                if (string.IsNullOrWhiteSpace(recipientName))
+                if (string.Equals(head.Type, "agent", StringComparison.OrdinalIgnoreCase))
                 {
-                    recipientName = string.Equals(head.Type, "agent", StringComparison.OrdinalIgnoreCase) ? "Valued Agent" : "Valued Customer";
+                    recipientType = "Agent";
+                }
+                if (!string.IsNullOrWhiteSpace(head.Email))
+                {
+                    recipientEmail = head.Email.Trim();
+                    recipientName = string.Join(" ", new[] { head.FirstName, head.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    if (string.IsNullOrWhiteSpace(recipientName))
+                    {
+                        recipientName = string.Equals(head.Type, "agent", StringComparison.OrdinalIgnoreCase) ? "Valued Agent" : "Valued Customer";
+                    }
                 }
             }
 
@@ -460,14 +612,10 @@ public static class NotificationHelper
                     {
                         recipientEmail = apiAgentEmail.Trim();
                         recipientName = !string.IsNullOrWhiteSpace(apiAgentName) ? apiAgentName : "Valued Agent";
+                        recipientType = "Agent";
                     }
                 }
             }
-
-            if (string.IsNullOrWhiteSpace(recipientEmail)) return;
-
-            var headName = recipientName ?? "Valued Customer / Agent";
-            var headEmail = recipientEmail;
 
             var docNo = documentNumber;
             if (string.IsNullOrWhiteSpace(docNo))
@@ -475,9 +623,40 @@ public static class NotificationHelper
                 docNo = await GetDocumentNumberAsync(db, serviceType, serviceId, ct);
             }
 
+            if (string.IsNullOrWhiteSpace(applicantNames) && IsVisaServiceType(serviceType))
+            {
+                applicantNames = await GetVisaApplicantNamesAsync(db, serviceId, ct);
+            }
+
             var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
             var statusText = status.Replace("_", " ").ToUpper();
             var eventSubject = isCreation ? $"[Texas Travels] New {serviceLabel} Record (#{docNo})" : $"[Texas Travels] {serviceLabel} Status Update: {statusText} (#{docNo})";
+
+            if (string.IsNullOrWhiteSpace(recipientEmail))
+            {
+                await CreateEmailLogAsync(
+                    db, null, serviceType, serviceId, docNo, applicantNames, status,
+                    recipientType, recipientName, null, eventSubject,
+                    "Skipped", "Recipient email address not found for Head/Agent.", ct);
+                return;
+            }
+
+            var headName = recipientName ?? "Valued Customer / Agent";
+            var headEmail = recipientEmail;
+
+            if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
+            {
+                await CreateEmailLogAsync(
+                    db, null, serviceType, serviceId, docNo, applicantNames, status,
+                    recipientType, headName, headEmail, eventSubject,
+                    "Skipped", "SMTP server or sender email is not configured.", ct);
+                return;
+            }
+
+            var logId = await CreateEmailLogAsync(
+                db, null, serviceType, serviceId, docNo, applicantNames, status,
+                recipientType, headName, headEmail, eventSubject,
+                "Pending", null, ct);
 
             var capturedHeadName = headName;
             var capturedHeadEmail = headEmail;
@@ -489,13 +668,13 @@ public static class NotificationHelper
             var capturedServiceLabel = serviceLabel;
             var capturedSubject = eventSubject;
             var capturedIsCreation = isCreation;
+            var capturedApplicantNames = applicantNames;
+            var capturedLogId = logId;
 
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail)) return;
-
                     var emailMsg = new MimeMessage();
                     emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
                     emailMsg.To.Add(new MailboxAddress(capturedHeadName, capturedHeadEmail));
@@ -510,12 +689,11 @@ public static class NotificationHelper
                             ? $"Great news! The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}."
                             : $"The status of your {capturedServiceLabel.ToLower()} (#{capturedDocNo}) has been updated to {statusDisplay}.");
 
-                    var detailRows = new List<(string Label, string Value, bool Emphasize)>
-                    {
-                        ("Service Type", capturedServiceLabel, false),
-                        ("Document Number", capturedDocNo, true),
-                        ("Details", string.IsNullOrWhiteSpace(capturedDetails) ? "—" : capturedDetails, false)
-                    };
+                    var detailRows = BuildServiceDetailRows(
+                        capturedServiceLabel,
+                        capturedDocNo,
+                        capturedDetails,
+                        capturedApplicantNames);
 
                     emailMsg.Body = BuildBrandedEmailBody(
                         categoryLabel: capturedIsCreation ? "New Request Confirmation" : "Service Status Update",
@@ -537,10 +715,12 @@ public static class NotificationHelper
                     }
                     await client.SendAsync(emailMsg, CancellationToken.None);
                     await client.DisconnectAsync(true, CancellationToken.None);
+                    await UpdateEmailLogStatusAsync(capturedLogId, "Sent", null, DateTime.UtcNow);
                     Console.WriteLine($"[SMTP SENT] Head notification sent to {capturedHeadEmail} ({capturedSubject})");
                 }
                 catch (Exception ex)
                 {
+                    await UpdateEmailLogStatusAsync(capturedLogId, "Failed", ex.Message, null);
                     Console.WriteLine($"[SMTP ERROR] Failed to send Head email notification: {ex.Message}");
                 }
             });
@@ -630,8 +810,14 @@ public static class NotificationHelper
             return;
         }
 
+        string? applicantNames = null;
+        if (IsVisaServiceType(serviceType))
+        {
+            applicantNames = await GetVisaApplicantNamesAsync(db, serviceId, ct);
+        }
+
         // Also trigger Head email notification (Agent or Customer)
-        await SendHeadEmailNotificationAsync(db, null, null, serviceType, serviceId, status, amount, details, ct, docNo, isCreation: false);
+        await SendHeadEmailNotificationAsync(db, null, null, serviceType, serviceId, status, amount, details, ct, docNo, isCreation: false, applicantNames: applicantNames);
 
         // Pre-fetch user contact info while the DbContext is still alive (request-scoped).
         // Task.Run runs after the request ends and the DbContext will be disposed by then.
@@ -648,7 +834,30 @@ public static class NotificationHelper
         }
         catch { /* user lookup failed – skip email */ }
 
-        if (!string.IsNullOrWhiteSpace(recipientEmail))
+        var emailSubject = $"[Texas Travels] {title}";
+        if (string.IsNullOrWhiteSpace(recipientEmail))
+        {
+            await CreateEmailLogAsync(
+                db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
+                "Salesman", recipientName, null, emailSubject,
+                "Skipped", "Salesman email address not found.", ct);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
+        {
+            await CreateEmailLogAsync(
+                db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
+                "Salesman", recipientName, recipientEmail, emailSubject,
+                "Skipped", "SMTP server or sender email is not configured.", ct);
+            return;
+        }
+
+        var salesmanLogId = await CreateEmailLogAsync(
+            db, notification.Id, serviceType, serviceId, docNo, applicantNames, status,
+            "Salesman", recipientName, recipientEmail, emailSubject,
+            "Pending", null, ct);
+
         {
             var capturedTitle   = title;
             var capturedMessage = message;
@@ -660,6 +869,8 @@ public static class NotificationHelper
             var capturedSvcId   = serviceId;
             var capturedName    = recipientName ?? "";
             var capturedEmail   = recipientEmail;
+            var capturedApplicantNames = applicantNames;
+            var capturedLogId   = salesmanLogId;
 
             // Fire-and-forget on a thread pool thread; DbContext is NOT used here.
             _ = Task.Run(async () =>
@@ -672,10 +883,12 @@ public static class NotificationHelper
                         capturedSvcType, capturedSvcId,
                         capturedDocNo, capturedStatus,
                         capturedAmount, capturedDetails,
+                        capturedApplicantNames, capturedLogId,
                         CancellationToken.None);
                 }
                 catch (Exception ex)
                 {
+                    await UpdateEmailLogStatusAsync(capturedLogId, "Failed", ex.Message, null);
                     Console.WriteLine($"[SMTP ERROR] Failed to send notification email: {ex.Message}");
                 }
             });
@@ -693,10 +906,13 @@ public static class NotificationHelper
         string status,
         decimal amount,
         string details,
+        string? applicantNames,
+        long? logId,
         CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
         {
+            await UpdateEmailLogStatusAsync(logId, "Skipped", "SMTP server or sender email is not configured.", null);
             return; // Not configured
         }
 
@@ -710,12 +926,7 @@ public static class NotificationHelper
         var serviceLabel = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceType.Replace("_", " "));
         var headingText = BuildFriendlyHeading(serviceLabel, status, isCreation: false);
 
-        var detailRows = new List<(string Label, string Value, bool Emphasize)>
-        {
-            ("Service Type", serviceLabel, false),
-            ("Document Number", docNo, true),
-            ("Details", string.IsNullOrWhiteSpace(details) ? "—" : details, false)
-        };
+        var detailRows = BuildServiceDetailRows(serviceLabel, docNo, details, applicantNames);
 
         emailMsg.Body = BuildBrandedEmailBody(
             categoryLabel: "Service Status Update",
@@ -737,6 +948,7 @@ public static class NotificationHelper
         }
         await client.SendAsync(emailMsg, ct);
         await client.DisconnectAsync(true, ct);
+        await UpdateEmailLogStatusAsync(logId, "Sent", null, DateTime.UtcNow);
         Console.WriteLine($"[SMTP SENT] Salesman status notification sent to {userEmail} ([Texas Travels] {title})");
     }
 
@@ -774,19 +986,39 @@ public static class NotificationHelper
         db.Notifications.Add(notification);
         await db.SaveChangesAsync(ct);
 
+        long? logId = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
-                return;
-
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == lead.CreatedBy, ct);
+            var emailSubject = $"[Texas Travels] {title}";
+
             if (user == null || string.IsNullOrWhiteSpace(user.Email))
+            {
+                await CreateEmailLogAsync(
+                    db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                    "LeadOwner", user?.Name, null, emailSubject,
+                    "Skipped", "Lead owner email address not found.", ct);
                 return;
+            }
+
+            if (string.IsNullOrWhiteSpace(SmtpServer) || string.IsNullOrWhiteSpace(SenderEmail))
+            {
+                await CreateEmailLogAsync(
+                    db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                    "LeadOwner", user.Name, user.Email, emailSubject,
+                    "Skipped", "SMTP server or sender email is not configured.", ct);
+                return;
+            }
+
+            logId = await CreateEmailLogAsync(
+                db, notification.Id, "lead_reminder", lead.Id, null, lead.Name, "Pending",
+                "LeadOwner", user.Name, user.Email, emailSubject,
+                "Pending", null, ct);
 
             var emailMsg = new MimeMessage();
             emailMsg.From.Add(new MailboxAddress("Texas Travels", SenderEmail));
             emailMsg.To.Add(new MailboxAddress(user.Name, user.Email));
-            emailMsg.Subject = $"[Texas Travels] {title}";
+            emailMsg.Subject = emailSubject;
 
             var leadRows = new List<(string Label, string Value, bool Emphasize)>
             {
@@ -815,10 +1047,12 @@ public static class NotificationHelper
             }
             await client.SendAsync(emailMsg, ct);
             await client.DisconnectAsync(true, ct);
+            await UpdateEmailLogStatusAsync(logId, "Sent", null, DateTime.UtcNow);
             Console.WriteLine($"[SMTP SENT] Lead reminder sent to {user.Email} ([Texas Travels] {title})");
         }
         catch (Exception ex)
         {
+            await UpdateEmailLogStatusAsync(logId, "Failed", ex.Message, null);
             Console.WriteLine($"[SMTP ERROR] Failed to send lead reminder email: {ex.Message}");
         }
     }

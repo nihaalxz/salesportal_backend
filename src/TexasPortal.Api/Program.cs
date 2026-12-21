@@ -180,6 +180,7 @@ TexasPortal.Application.Sales.Notifications.NotificationHelper.AccountsPortalBas
 TexasPortal.Application.Sales.Notifications.NotificationHelper.AccountsPortalApiKey = builder.Configuration["AccountsPortal:ApiKey"] ?? "tx_secure_service_key_999_32chars_long";
 
 var app = builder.Build();
+TexasPortal.Application.Sales.Notifications.NotificationHelper.ScopeFactory = app.Services.GetRequiredService<IServiceScopeFactory>();
 
 using (var scope = app.Services.CreateScope())
 {

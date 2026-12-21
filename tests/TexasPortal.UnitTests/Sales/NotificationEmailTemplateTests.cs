@@ -1,7 +1,14 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using MimeKit;
+using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales.Notifications;
+using TexasPortal.Domain.Entities;
+using TexasPortal.Infrastructure.Persistence;
 using Xunit;
 
 namespace TexasPortal.UnitTests.Sales;
@@ -65,5 +72,113 @@ public class NotificationEmailTemplateTests
         bool expected)
     {
         Assert.Equal(expected, NotificationHelper.ShouldSendEmailForEvent(serviceType, status, isCreation));
+    }
+
+    private static SalesPortalDbContext CreateInMemoryDbContext()
+    {
+        var options = new DbContextOptionsBuilder<SalesPortalDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        return new SalesPortalDbContext(options);
+    }
+
+    [Fact]
+    public void BuildServiceDetailRows_IncludesApplicantsRowOnlyWhenProvided()
+    {
+        var withApplicants = NotificationHelper.BuildServiceDetailRows(
+            "Visa Application",
+            "TXSVISA-101",
+            "Schengen Tourist Visa",
+            "Ali Hassan, Sara Ahmed");
+
+        Assert.Equal(4, withApplicants.Count);
+        Assert.Contains(withApplicants, r => r.Label == "Applicant(s)" && r.Value == "Ali Hassan, Sara Ahmed" && r.Emphasize);
+
+        var withoutApplicants = NotificationHelper.BuildServiceDetailRows(
+            "Flight Booking",
+            "TXSFLT-202",
+            "BAH -> DXB",
+            null);
+
+        Assert.Equal(3, withoutApplicants.Count);
+        Assert.DoesNotContain(withoutApplicants, r => r.Label == "Applicant(s)");
+    }
+
+    [Fact]
+    public async Task GetVisaApplicantNamesAsync_ResolvesFormattedNamesInOrder()
+    {
+        using var context = CreateInMemoryDbContext();
+        ISalesPortalDbContext db = context;
+        db.SalesVisaApplicants.AddRange(
+            new SalesVisaApplicant { Id = 1, SalesVisaApplicationId = 55, FName = "Ali", LName = "Hassan" },
+            new SalesVisaApplicant { Id = 2, SalesVisaApplicationId = 55, FName = "Sara", LName = "Ahmed" },
+            new SalesVisaApplicant { Id = 3, SalesVisaApplicationId = 99, FName = "Other", LName = "Person" }
+        );
+        await db.SaveChangesAsync(CancellationToken.None);
+
+        var result = await NotificationHelper.GetVisaApplicantNamesAsync(db, 55, CancellationToken.None);
+
+        Assert.Equal("Ali Hassan, Sara Ahmed", result);
+    }
+
+    [Fact]
+    public async Task SendHeadEmailNotificationAsync_LogsSkippedWithApplicantNames_WhenSmtpOrEmailMissing()
+    {
+        using var context = CreateInMemoryDbContext();
+        ISalesPortalDbContext db = context;
+        var prevServer = NotificationHelper.SmtpServer;
+        var prevSender = NotificationHelper.SenderEmail;
+
+        try
+        {
+            NotificationHelper.SmtpServer = "";
+            NotificationHelper.SenderEmail = "";
+
+            db.Heads.Add(new Head
+            {
+                Id = 10,
+                FirstName = "Ahmed",
+                LastName = "Customer",
+                Email = "ahmed@example.com",
+                MobileNo = "33000000",
+                Address = "Manama",
+                Type = "customer"
+            });
+            db.SalesVisaApplications.Add(new SalesVisaApplication
+            {
+                Id = 77,
+                DocumentNumber = "TXSVISA-77",
+                UserId = 1,
+                ClientType = "customer",
+                HeadId = 10,
+                VisaPackName = "UK Visitor"
+            });
+            db.SalesVisaApplicants.Add(new SalesVisaApplicant
+            {
+                Id = 1,
+                SalesVisaApplicationId = 77,
+                FName = "Fatima",
+                LName = "Noor"
+            });
+            await db.SaveChangesAsync(CancellationToken.None);
+
+            await NotificationHelper.SendHeadEmailNotificationAsync(
+                db, 10, null, "visa_application", 77, "submitted", 150m,
+                "UK Visitor (1 applicant(s))", CancellationToken.None, "TXSVISA-77", isCreation: true);
+
+            var log = await db.NotificationEmailLogs.SingleAsync();
+            Assert.Equal("Skipped", log.Status);
+            Assert.Equal("visa_application", log.ServiceType);
+            Assert.Equal(77, log.ServiceId);
+            Assert.Equal("TXSVISA-77", log.DocumentNumber);
+            Assert.Equal("Fatima Noor", log.ApplicantNames);
+            Assert.Equal("ahmed@example.com", log.RecipientEmail);
+            Assert.Contains("SMTP", log.ErrorMessage);
+        }
+        finally
+        {
+            NotificationHelper.SmtpServer = prevServer;
+            NotificationHelper.SenderEmail = prevSender;
+        }
     }
 }

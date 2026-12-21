@@ -14,6 +14,7 @@ using TexasPortal.Contracts.Sales.Bookings;
 using TexasPortal.Contracts.Sales.Dashboard;
 using TexasPortal.Contracts.Sales.Heads;
 using TexasPortal.Contracts.Sales.Leads;
+using TexasPortal.Contracts.Sales.Notifications;
 using TexasPortal.Contracts.Sales.Receipts;
 using TexasPortal.Domain.Entities;
 
@@ -3228,6 +3229,116 @@ public sealed class InternalOperationsController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
         return Ok(applicant);
+    }
+
+    [HttpGet("notification-email-logs")]
+    [ProducesResponseType(typeof(PagedResponse<NotificationEmailLogResponse>), 200)]
+    public async Task<IActionResult> GetNotificationEmailLogs(
+        [FromQuery] string? serviceType = null,
+        [FromQuery] long? serviceId = null,
+        [FromQuery] string? documentNumber = null,
+        [FromQuery] string? status = null,
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _db.NotificationEmailLogs.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(serviceType))
+        {
+            var normType = serviceType.Trim().ToLowerInvariant();
+            if (normType is "visa" or "visas" or "visa_application")
+            {
+                query = query.Where(x => x.ServiceType == "visa_application" || x.ServiceType == "visa" || x.ServiceType == "visas");
+            }
+            else if (normType is "vfs" or "vfs_appointment")
+            {
+                query = query.Where(x => x.ServiceType == "vfs_appointment" || x.ServiceType == "vfs");
+            }
+            else if (normType is "flight" or "flights" or "flight_booking")
+            {
+                query = query.Where(x => x.ServiceType == "flight_booking" || x.ServiceType == "flight" || x.ServiceType == "flights");
+            }
+            else if (normType is "hotel" or "hotels" or "hotel_booking")
+            {
+                query = query.Where(x => x.ServiceType == "hotel_booking" || x.ServiceType == "hotel" || x.ServiceType == "hotels");
+            }
+            else if (normType is "holiday" or "holidays" or "holiday_package")
+            {
+                query = query.Where(x => x.ServiceType == "holiday_package" || x.ServiceType == "holiday" || x.ServiceType == "holidays");
+            }
+            else if (normType is "transport" or "transportation")
+            {
+                query = query.Where(x => x.ServiceType == "transportation" || x.ServiceType == "transport");
+            }
+            else if (normType is "other" or "other_service" or "other-services")
+            {
+                query = query.Where(x => x.ServiceType == "other_service" || x.ServiceType == "other-services" || x.ServiceType == "other");
+            }
+            else
+            {
+                query = query.Where(x => x.ServiceType.ToLower() == normType);
+            }
+        }
+
+        if (serviceId.HasValue && serviceId.Value > 0)
+        {
+            query = query.Where(x => x.ServiceId == serviceId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(documentNumber))
+        {
+            var docTerm = documentNumber.Trim();
+            query = query.Where(x => x.DocumentNumber != null && x.DocumentNumber.Contains(docTerm));
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normStatus = status.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Status.ToLower() == normStatus);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var s = search.Trim();
+            query = query.Where(x =>
+                (x.DocumentNumber != null && x.DocumentNumber.Contains(s)) ||
+                (x.ApplicantNames != null && x.ApplicantNames.Contains(s)) ||
+                (x.RecipientEmail != null && x.RecipientEmail.Contains(s)) ||
+                (x.RecipientName != null && x.RecipientName.Contains(s)) ||
+                x.Subject.Contains(s));
+        }
+
+        var totalCount = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(x => new NotificationEmailLogResponse(
+                x.Id,
+                x.NotificationId,
+                x.ServiceType,
+                x.ServiceId,
+                x.DocumentNumber,
+                x.ApplicantNames,
+                x.TriggerEvent,
+                x.RecipientType,
+                x.RecipientName,
+                x.RecipientEmail,
+                x.Subject,
+                x.Status,
+                x.ErrorMessage,
+                x.SentAt,
+                x.CreatedAt,
+                x.UpdatedAt))
+            .ToListAsync(ct);
+
+        return Ok(PagedResponse<NotificationEmailLogResponse>.Create(items, totalCount, page, pageSize));
     }
 
 }

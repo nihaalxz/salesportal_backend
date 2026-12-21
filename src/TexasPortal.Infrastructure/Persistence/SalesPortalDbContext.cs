@@ -127,6 +127,9 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     public DbSet<UserEmailAccount> UserEmailAccountsDbSet { get; set; } = null!;
     public DbSet<UserEmailAccount> UserEmailAccounts => UserEmailAccountsDbSet;
 
+    public DbSet<NotificationEmailLog> NotificationEmailLogsDbSet { get; set; } = null!;
+    public DbSet<NotificationEmailLog> NotificationEmailLogs => NotificationEmailLogsDbSet;
+
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         return base.SaveChangesAsync(cancellationToken);
@@ -237,6 +240,37 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
                   .WithMany()
                   .HasForeignKey(e => e.UserId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<NotificationEmailLog>(entity =>
+        {
+            entity.ToTable("notification_email_logs");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.NotificationId).HasColumnName("notification_id").HasMaxLength(64);
+            entity.Property(e => e.ServiceType).HasColumnName("service_type").HasMaxLength(64).IsRequired();
+            entity.Property(e => e.ServiceId).HasColumnName("service_id");
+            entity.Property(e => e.DocumentNumber).HasColumnName("document_number").HasMaxLength(64);
+            entity.Property(e => e.ApplicantNames).HasColumnName("applicant_names").HasMaxLength(500);
+            entity.Property(e => e.TriggerEvent).HasColumnName("trigger_event").HasMaxLength(64).IsRequired();
+            entity.Property(e => e.RecipientType).HasColumnName("recipient_type").HasMaxLength(32).IsRequired();
+            entity.Property(e => e.RecipientName).HasColumnName("recipient_name").HasMaxLength(255);
+            entity.Property(e => e.RecipientEmail).HasColumnName("recipient_email").HasMaxLength(255);
+            entity.Property(e => e.Subject).HasColumnName("subject").HasMaxLength(500).IsRequired();
+            entity.Property(e => e.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            entity.Property(e => e.ErrorMessage).HasColumnName("error_message").HasMaxLength(1000);
+            entity.Property(e => e.SentAt).HasColumnName("sent_at");
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at");
+            entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
+
+            entity.HasIndex(e => new { e.ServiceType, e.ServiceId })
+                  .HasDatabaseName("IX_NotificationEmailLogs_ServiceType_ServiceId");
+            entity.HasIndex(e => e.DocumentNumber)
+                  .HasDatabaseName("IX_NotificationEmailLogs_DocumentNumber");
+            entity.HasIndex(e => e.Status)
+                  .HasDatabaseName("IX_NotificationEmailLogs_Status");
+            entity.HasIndex(e => e.CreatedAt)
+                  .HasDatabaseName("IX_NotificationEmailLogs_CreatedAt");
         });
 
         base.OnModelCreating(modelBuilder);
