@@ -163,23 +163,23 @@ public class QuotationPdfDocument : IDocument
         {
             table.ColumnsDefinition(columns =>
             {
-                columns.ConstantColumn(24);   // #
-                columns.ConstantColumn(120);  // Service
+                columns.ConstantColumn(22);   // #
+                columns.ConstantColumn(86);   // Service
                 columns.RelativeColumn();     // Description
-                columns.ConstantColumn(38);   // Qty
-                columns.ConstantColumn(75);   // Unit Price
-                columns.ConstantColumn(85);   // Total (BHD)
+                columns.ConstantColumn(30);   // Qty
+                columns.ConstantColumn(60);   // Unit Price
+                columns.ConstantColumn(68);   // Total (BHD)
             });
 
             // Table Header
             table.Header(header =>
             {
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("#").Bold().FontSize(8f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).Text("SERVICE").Bold().FontSize(8f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).Text("DESCRIPTION").Bold().FontSize(8f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("QTY").Bold().FontSize(8f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("RATE (BHD)").Bold().FontSize(8f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("AMOUNT (BHD)").Bold().FontSize(8f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("#").Bold().FontSize(7.5f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).Text("SERVICE").Bold().FontSize(7.5f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(6).Text("DESCRIPTION").Bold().FontSize(7.5f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("QTY").Bold().FontSize(7.5f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("RATE (BHD)").Bold().FontSize(7.5f).FontColor(Colors.White);
+                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("AMOUNT (BHD)").Bold().FontSize(7.5f).FontColor(Colors.White);
             });
 
             // Table Rows (clean white rows with subtle horizontal dividers)
@@ -187,17 +187,70 @@ public class QuotationPdfDocument : IDocument
             foreach (var item in items)
             {
                 decimal itemTotal = item.TotalAmount > 0 ? item.TotalAmount : (item.UnitPrice * Math.Max(1, item.Quantity));
+                var lines = ParseDescriptionLines(item.Description);
 
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text(index.ToString()).FontSize(8.5f).FontColor(MutedTextColor);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(5).Text(item.ServiceType?.ToUpper() ?? "").Bold().FontSize(8.5f).FontColor(DarkTextColor);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(5).Text(item.Description ?? "-").FontSize(8.5f).FontColor("#334155");
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text(item.Quantity.ToString()).FontSize(8.5f);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text($"{item.UnitPrice:0.000}").FontSize(8.5f);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text($"{itemTotal:0.000}").Bold().FontSize(8.5f).FontColor(DarkTextColor);
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(4).AlignCenter().Text(index.ToString()).FontSize(8.5f).FontColor(MutedTextColor);
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).Text(item.ServiceType?.ToUpper() ?? "").Bold().FontSize(8f).FontColor(DarkTextColor);
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(6).Column(descCol =>
+                {
+                    if (lines.Count == 0)
+                    {
+                        descCol.Item().Text("-").FontSize(8.5f).FontColor("#334155");
+                        return;
+                    }
+
+                    for (int i = 0; i < lines.Count; i++)
+                    {
+                        var line = lines[i];
+                        var isDayOrSectionHeading = IsSectionHeading(line);
+                        var isTitleLine = i == 0 && lines.Count > 1;
+                        var topPad = i == 0 ? 0f : (isDayOrSectionHeading ? 5f : 1.5f);
+
+                        var textItem = descCol.Item().PaddingTop(topPad).Text(line)
+                            .FontSize(8.2f)
+                            .LineHeight(1.22f);
+
+                        if (isDayOrSectionHeading || isTitleLine)
+                        {
+                            textItem.SemiBold().FontColor(DarkTextColor);
+                        }
+                        else
+                        {
+                            textItem.FontColor("#334155");
+                        }
+                    }
+                });
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(4).AlignCenter().Text(item.Quantity.ToString()).FontSize(8.5f);
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).AlignRight().Text($"{item.UnitPrice:0.000}").FontSize(8.5f);
+                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).AlignRight().Text($"{itemTotal:0.000}").Bold().FontSize(8.5f).FontColor(DarkTextColor);
 
                 index++;
             }
         });
+    }
+
+    public static System.Collections.Generic.List<string> ParseDescriptionLines(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description))
+            return new System.Collections.Generic.List<string>();
+
+        return description
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => System.Text.RegularExpressions.Regex.Replace(line.Trim(), @"[ \t]{2,}", " "))
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .ToList();
+    }
+
+    private static bool IsSectionHeading(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return false;
+
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            line,
+            @"^(Day\s+\d+\b|Inclusions?\b|Exclusions?\b|Package\s+Includes?\b|Package\s+Excludes?\b|Hotel\s+Details?\b|Itinerary\b|Notes?\b)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     private void ComposeTotalsAndNotes(IContainer container)

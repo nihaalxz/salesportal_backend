@@ -113,4 +113,44 @@ public class PdfDocumentTests
         Assert.NotEmpty(pdfBytes);
         Assert.Contains("/Subtype /Image", raw);
     }
+
+    [Fact]
+    public void QuotationPdfDocument_CollapsesBlankLinesInItineraryDescriptionAndRenders()
+    {
+        var rawDescription =
+            "Georgia Tour Package – 5 Days / 4 Nights\n" +
+            "Travel Dates: 25 January – 29 January 2027\n\n" +
+            "Day 1 – 25 January | Arrival in Tbilisi\n\n" +
+            "Arrival at Tbilisi International Airport.\n\n" +
+            "Meet and greet with the driver.\n\n" +
+            "Day 2 – 26 January | Signaghi – Bodbe – Wine Tasting\n\n" +
+            "Breakfast at the hotel.";
+
+        var parsed = QuotationPdfDocument.ParseDescriptionLines(rawDescription);
+        Assert.Equal(7, parsed.Count);
+        Assert.DoesNotContain(parsed, string.IsNullOrWhiteSpace);
+
+        var req = new QuotationPdfRequest(
+            QuotationNo: "TXSQT000009",
+            QuotationDate: new DateTime(2026, 12, 21),
+            ValidUntil: null,
+            ClientType: "customer",
+            HeadId: 10,
+            CustomerName: "TEST CLIENT",
+            CustomerContact: "33000000",
+            CustomerEmail: "client@gmail.com",
+            SalesmanName: "Admin",
+            RemarksNote: null,
+            Items: new List<QuotationPdfItemRequest>
+            {
+                new("FLIGHT BOOKING", "BAH-TBS -BAH  Round Trip Tickets\nair arabia\nTravel date - 25-29 Jan 2027", 2, 225.000m, 450.000m),
+                new("HOLIDAY PACKAGES", rawDescription, 2, 190.000m, 380.000m)
+            }
+        );
+
+        var doc = new QuotationPdfDocument(req);
+        var pdfBytes = doc.GeneratePdf();
+
+        Assert.NotEmpty(pdfBytes);
+    }
 }
