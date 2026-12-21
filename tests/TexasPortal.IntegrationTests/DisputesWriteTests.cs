@@ -73,7 +73,7 @@ public class DisputesWriteTests : IClassFixture<SalesApiTestFactory>, IAsyncLife
     }
 
     [Fact]
-    public async Task Approved_Refund_Increases_Wallet_And_Creates_No_Ledger_Entries()
+    public async Task Approved_Refund_Records_Amount_Without_Modifying_Wallet_Or_Ledger()
     {
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SalesPortalDbContext>();
@@ -118,15 +118,16 @@ public class DisputesWriteTests : IClassFixture<SalesApiTestFactory>, IAsyncLife
         var updatedDispute = await response.Content.ReadFromJsonAsync<DisputeResponse>();
         Assert.NotNull(updatedDispute);
         Assert.Equal("resolved", updatedDispute.Status);
-        Assert.True(updatedDispute.RefundProcessed);
+        Assert.False(updatedDispute.RefundProcessed);
+        Assert.Equal("pending_manual", updatedDispute.RefundStatus);
         Assert.Equal(30.000m, updatedDispute.ApprovedRefundAmount);
 
-        // Verify Wallet is increased by +30 from -100 to -70
+        // Verify Wallet remains unchanged (accountants deduct/credit manually)
         using var verifyScope = _factory.Services.CreateScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<SalesPortalDbContext>();
         var updatedHead = await verifyDb.HeadsDbSet.FindAsync(_headId);
         Assert.NotNull(updatedHead);
-        Assert.Equal(-70.000m, updatedHead.Wallet);
+        Assert.Equal(-100.000m, updatedHead.Wallet);
 
         // Verify NO HeadLedger postings were created
         var ledgerCount = await verifyDb.HeadLedgersDbSet.CountAsync(l => l.HeadId == _headId);

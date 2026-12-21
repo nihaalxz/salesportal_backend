@@ -30,7 +30,10 @@ public sealed record DisputeResponse(
     decimal? HeadWallet = null,
     string? DisputableDocumentNumber = null,
     string? Iban = null,
-    string? Name = null);
+    string? Name = null,
+    string? ClientType = null,
+    string? AgentName = null,
+    string? ApplicantName = null);
 
 public sealed record DisputesDashboardResponse(
     int Total,
@@ -67,4 +70,8 @@ public sealed record DisputeBookingOptionResponse(
     string Label,
     long? HeadId,
     string? HeadName,
-    decimal Amount);
+    decimal Amount,
+    string? DocumentNumber = null,
+    string? ClientType = null,
+    string? AgentName = null,
+    string? ApplicantName = null);

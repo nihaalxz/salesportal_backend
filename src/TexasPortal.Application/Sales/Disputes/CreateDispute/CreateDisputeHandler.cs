@@ -48,12 +48,19 @@ public sealed class CreateDisputeHandler
         _db.Disputes.Add(dispute);
         await _db.SaveChangesAsync(ct);
 
+        var metadataMap = await DisputeBookingMetadataHelper.ResolveAsync(
+            _db,
+            new[] { (dispute.DisputableType, dispute.DisputableId) },
+            ct);
+        var cat = DisputeBookingMetadataHelper.NormalizeCategory(dispute.DisputableType);
+        metadataMap.TryGetValue((cat, dispute.DisputableId), out var meta);
+
         return new DisputeResponse(
             dispute.Id,
             dispute.DocumentNumber,
             dispute.UserId,
-            dispute.HeadId,
-            null, // HeadName — Head not loaded; client refreshes list
+            dispute.HeadId ?? meta?.HeadId,
+            meta?.HeadName,
             dispute.DisputableId,
             dispute.DisputableType,
             dispute.Subject,
@@ -70,7 +77,13 @@ public sealed class CreateDisputeHandler
             dispute.RefundStatus,
             dispute.RefundDate,
             dispute.CreatedAt,
+            BookingPayableAmount: meta?.PayableAmount,
+            BookingSupplierCost: meta?.ExpectedSupplierCost,
+            DisputableDocumentNumber: meta?.DocumentNumber,
             Iban: dispute.Iban,
-            Name: dispute.Name);
+            Name: dispute.Name,
+            ClientType: meta?.ClientType,
+            AgentName: meta?.AgentName,
+            ApplicantName: meta?.ApplicantName);
     }
 }

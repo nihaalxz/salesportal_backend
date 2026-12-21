@@ -2808,21 +2808,56 @@ public sealed class SalesReadService : ISalesReadService
         if (!string.IsNullOrWhiteSpace(query.SearchTerm))
         {
             var term = query.SearchTerm.Trim().ToLower();
-            q = q.Where(x => (x.DocumentNumber != null && x.DocumentNumber.ToLower().Contains(term)) || x.Subject.ToLower().Contains(term) || x.Description.ToLower().Contains(term));
+            var matches = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FindMatchingDisputableIdsAsync(_db, term, ct);
+            q = q.Where(x =>
+                (x.DocumentNumber != null && x.DocumentNumber.ToLower().Contains(term)) ||
+                x.Subject.ToLower().Contains(term) ||
+                x.Description.ToLower().Contains(term) ||
+                x.DisputableType.ToLower().Contains(term) ||
+                (x.Name != null && x.Name.ToLower().Contains(term)) ||
+                (x.Head != null && ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).ToLower().Contains(term)) ||
+                (x.DisputableType.ToLower().Contains("flight") && matches.FlightIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("hotel") && matches.HotelIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("visa") && matches.VisaIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("vfs") && matches.VfsIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("holiday") && matches.HolidayIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("transport") && matches.TransportIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("other") && matches.OtherIds.Contains(x.DisputableId)));
         }
 
         q = q.OrderByDescending(x => x.CreatedAt);
 
         var total = await q.CountAsync(ct);
-        var items = await q
+        var rawItems = await q
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
-            .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeResponse(
+            .Select(x => new
+            {
+                Dispute = x,
+                HeadName = x.Head != null ? ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).Trim() : null,
+                HeadWallet = x.Head != null ? (decimal?)x.Head.Wallet : null
+            })
+            .ToListAsync(ct);
+
+        var metadataMap = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.ResolveAsync(
+            _db,
+            rawItems.Select(i => (i.Dispute.DisputableType, i.Dispute.DisputableId)),
+            ct);
+
+        var items = rawItems.Select(i =>
+        {
+            var x = i.Dispute;
+            var cat = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.NormalizeCategory(x.DisputableType);
+            metadataMap.TryGetValue((cat, x.DisputableId), out var meta);
+            var docNum = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"TXSDISP-{x.Id:D6}";
+            var headName = !string.IsNullOrWhiteSpace(i.HeadName) ? i.HeadName : meta?.HeadName;
+
+            return new TexasPortal.Contracts.Sales.Disputes.DisputeResponse(
                 x.Id,
-                x.DocumentNumber,
+                docNum,
                 x.UserId,
-                x.HeadId,
-                x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
+                x.HeadId ?? meta?.HeadId,
+                headName,
                 x.DisputableId,
                 x.DisputableType,
                 x.Subject,
@@ -2840,13 +2875,16 @@ public sealed class SalesReadService : ISalesReadService
                 x.RefundDate,
                 x.CreatedAt,
                 null,
-                null,
-                null,
-                x.Head != null ? x.Head.Wallet : null,
-                null,
+                meta?.PayableAmount,
+                meta?.ExpectedSupplierCost,
+                i.HeadWallet,
+                meta?.DocumentNumber,
                 x.Iban,
-                x.Name))
-            .ToListAsync(ct);
+                x.Name,
+                meta?.ClientType,
+                meta?.AgentName,
+                meta?.ApplicantName);
+        }).ToList();
 
         return PagedResponse<TexasPortal.Contracts.Sales.Disputes.DisputeResponse>.Create(items, total, query.Page, query.PageSize);
     }
@@ -2860,12 +2898,23 @@ public sealed class SalesReadService : ISalesReadService
 
         if (x is null) return null;
 
+        var metadataMap = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.ResolveAsync(
+            _db,
+            new[] { (x.DisputableType, x.DisputableId) },
+            ct);
+        var cat = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.NormalizeCategory(x.DisputableType);
+        metadataMap.TryGetValue((cat, x.DisputableId), out var meta);
+
+        var directHeadName = x.Head != null ? ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).Trim() : null;
+        var headName = !string.IsNullOrWhiteSpace(directHeadName) ? directHeadName : meta?.HeadName;
+        var docNum = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"TXSDISP-{x.Id:D6}";
+
         return new TexasPortal.Contracts.Sales.Disputes.DisputeResponse(
             x.Id,
-            x.DocumentNumber,
+            docNum,
             x.UserId,
-            x.HeadId,
-            x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
+            x.HeadId ?? meta?.HeadId,
+            headName,
             x.DisputableId,
             x.DisputableType,
             x.Subject,
@@ -2883,105 +2932,343 @@ public sealed class SalesReadService : ISalesReadService
             x.RefundDate,
             x.CreatedAt,
             null,
-            null,
-            null,
+            meta?.PayableAmount,
+            meta?.ExpectedSupplierCost,
             x.Head != null ? x.Head.Wallet : null,
-            null,
+            meta?.DocumentNumber,
             x.Iban,
-            x.Name);
+            x.Name,
+            meta?.ClientType,
+            meta?.AgentName,
+            meta?.ApplicantName);
     }
 
     public async Task<System.Collections.Generic.List<TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse>> GetDisputeBookingOptionsAsync(long userId, string serviceType, CancellationToken ct = default)
     {
-        var st = (serviceType ?? "").Trim().ToLowerInvariant();
-        return st switch
+        static string BuildOptionLabel(string docNo, string context, string? applicant, string? headOrAgent)
         {
-            "flightbooking" or "flights" => await _db.FlightBookings.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.UserId == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Flight #" + x.Id + " (" + x.FromLocation + " -> " + x.ToLocation + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+            var parts = new List<string> { docNo };
+            if (!string.IsNullOrWhiteSpace(applicant)) parts.Add(applicant);
+            else if (!string.IsNullOrWhiteSpace(context)) parts.Add(context);
+            if (!string.IsNullOrWhiteSpace(headOrAgent)) parts.Add($"[{headOrAgent}]");
+            return string.Join(" — ", parts);
+        }
 
-            "hotelbooking" or "hotels" => await _db.HotelBookings.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.UserId == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Hotel #" + x.Id + " (" + x.GuestName + " - " + x.Country + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+        var st = (serviceType ?? "").Trim().ToLowerInvariant();
+        switch (st)
+        {
+            case "flightbooking":
+            case "flights":
+            {
+                var rows = await _db.FlightBookings.AsNoTracking()
+                    .Where(x => x.UserId == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.FromLocation,
+                        x.ToLocation,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Passengers = x.Passengers.OrderBy(p => p.Id).Select(p => p.PassengerName).ToList()
+                    })
+                    .ToListAsync(ct);
 
-            "visaapplication" or "salesvisaapplication" or "visas" => await _db.SalesVisaApplications.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.UserId == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Visa #" + x.Id + " (" + x.VisaPackName + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Passengers);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, $"{x.FromLocation} -> {x.ToLocation}", applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
 
-            "vfsappointment" or "vfs" => await _db.VfsAppointments.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.CreatedBy == userId && x.DeletedAt == null)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "VFS #" + x.Id + " (" + x.VisaType + " - " + x.Name + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+            case "hotelbooking":
+            case "hotels":
+            {
+                var rows = await _db.HotelBookings.AsNoTracking()
+                    .Where(x => x.UserId == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.GuestName,
+                        x.Country,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Guests = x.Guests.OrderBy(g => g.Id).Select(g => g.GuestName).ToList()
+                    })
+                    .ToListAsync(ct);
 
-            "holidaypackage" or "holidays" => await _db.HolidayPackages.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.CreatedBy == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Holiday #" + x.Id + " (" + x.PassengerName + " - " + x.Country + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Guests, x.GuestName);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.Country, applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
 
-            "transportation" or "transport" => await _db.Transportations.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.CreatedBy == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Transport #" + x.Id + " (" + (x.Vehicle ?? "Vehicle") + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+            case "visaapplication":
+            case "salesvisaapplication":
+            case "visas":
+            {
+                var rows = await _db.SalesVisaApplications.AsNoTracking()
+                    .Where(x => x.UserId == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.VisaPackName,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Applicants = x.Applicants.OrderBy(a => a.Id).Select(a => new { a.FName, a.LName }).ToList()
+                    })
+                    .ToListAsync(ct);
 
-            "otherservice" or "other" => await _db.OtherServices.AsNoTracking()
-                .Include(x => x.Head)
-                .Where(x => x.CreatedBy == userId)
-                .OrderByDescending(x => x.Id)
-                .Select(x => new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
-                    x.Id,
-                    "Other #" + x.Id + " (" + x.ServiceName + ")",
-                    x.HeadId,
-                    x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
-                    x.PayableAmount))
-                .ToListAsync(ct),
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(
+                        x.Applicants.Select(a => string.Join(" ", new[] { a.FName, a.LName }.Where(s => !string.IsNullOrWhiteSpace(s)))));
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.VisaPackName ?? "Visa", applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
 
-            _ => new System.Collections.Generic.List<TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse>()
-        };
+            case "vfsappointment":
+            case "vfs":
+            {
+                var rows = await _db.VfsAppointments.AsNoTracking()
+                    .Where(x => x.CreatedBy == userId && x.DeletedAt == null)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.VisaType,
+                        x.Name,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Applicants = x.Applicants.OrderBy(a => a.Id).Select(a => a.Name).ToList()
+                    })
+                    .ToListAsync(ct);
+
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Applicants, x.Name);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.VisaType, applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
+
+            case "holidaypackage":
+            case "holidays":
+            {
+                var rows = await _db.HolidayPackages.AsNoTracking()
+                    .Where(x => x.CreatedBy == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.PassengerName,
+                        x.Country,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Passengers = x.Passengers.OrderBy(p => p.Id).Select(p => p.PassengerName).ToList()
+                    })
+                    .ToListAsync(ct);
+
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Passengers, x.PassengerName);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.Country, applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
+
+            case "transportation":
+            case "transport":
+            {
+                var rows = await _db.Transportations.AsNoTracking()
+                    .Where(x => x.CreatedBy == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.Vehicle,
+                        x.Name,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Passengers = x.Passengers.OrderBy(p => p.Id).Select(p => p.Name).ToList()
+                    })
+                    .ToListAsync(ct);
+
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Passengers, x.Name);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.Vehicle ?? "Transport", applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
+
+            case "otherservice":
+            case "other":
+            {
+                var rows = await _db.OtherServices.AsNoTracking()
+                    .Where(x => x.CreatedBy == userId)
+                    .OrderByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.DocumentNumber,
+                        x.ServiceName,
+                        x.Name,
+                        x.HeadId,
+                        x.ClientType,
+                        x.Agent,
+                        x.AgentId,
+                        HeadFirst = x.Head != null ? x.Head.FirstName : null,
+                        HeadLast = x.Head != null ? x.Head.LastName : null,
+                        HeadType = x.Head != null ? x.Head.Type : null,
+                        x.PayableAmount,
+                        Applicants = x.Applicants.OrderBy(a => a.Id).Select(a => a.Name).ToList()
+                    })
+                    .ToListAsync(ct);
+
+                return rows.Select(x =>
+                {
+                    var docNo = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"#{x.Id}";
+                    var headName = string.Join(" ", new[] { x.HeadFirst, x.HeadLast }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+                    var agentName = !string.IsNullOrWhiteSpace(x.Agent) ? x.Agent.Trim() : (string.Equals(x.ClientType, "agent", StringComparison.OrdinalIgnoreCase) || string.Equals(x.HeadType, "agent", StringComparison.OrdinalIgnoreCase) ? (string.IsNullOrWhiteSpace(headName) && x.AgentId.HasValue ? $"Agent #{x.AgentId}" : headName) : null);
+                    var applicant = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FormatNames(x.Applicants, x.Name);
+                    var party = !string.IsNullOrWhiteSpace(agentName) ? agentName : headName;
+                    return new TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse(
+                        x.Id,
+                        BuildOptionLabel(docNo, x.ServiceName ?? "Other Service", applicant, party),
+                        x.HeadId,
+                        string.IsNullOrWhiteSpace(headName) ? null : headName,
+                        x.PayableAmount,
+                        docNo,
+                        x.ClientType,
+                        agentName,
+                        string.IsNullOrWhiteSpace(applicant) ? null : applicant);
+                }).ToList();
+            }
+
+            default:
+                return new System.Collections.Generic.List<TexasPortal.Contracts.Sales.Disputes.DisputeBookingOptionResponse>();
+        }
     }
 
     public async Task<PagedResponse<TexasPortal.Contracts.Sales.Quotations.QuotationSummaryResponse>> GetQuotationsAsync(

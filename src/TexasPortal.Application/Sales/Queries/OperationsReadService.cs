@@ -4025,14 +4025,25 @@ public sealed class OperationsReadService : IOperationsReadService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToLower();
+            var matches = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.FindMatchingDisputableIdsAsync(_db, term, ct);
             q = q.Where(x =>
+                (x.DocumentNumber != null && x.DocumentNumber.ToLower().Contains(term)) ||
                 x.Id.ToString().Contains(term) ||
                 x.DisputableId.ToString().Contains(term) ||
                 x.Subject.ToLower().Contains(term) ||
                 x.Description.ToLower().Contains(term) ||
                 x.DisputableType.ToLower().Contains(term) ||
+                (x.Name != null && x.Name.ToLower().Contains(term)) ||
+                (x.Iban != null && x.Iban.ToLower().Contains(term)) ||
                 (x.User != null && x.User.Name.ToLower().Contains(term)) ||
-                (x.Head != null && ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).ToLower().Contains(term))
+                (x.Head != null && ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).ToLower().Contains(term)) ||
+                (x.DisputableType.ToLower().Contains("flight") && matches.FlightIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("hotel") && matches.HotelIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("visa") && matches.VisaIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("vfs") && matches.VfsIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("holiday") && matches.HolidayIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("transport") && matches.TransportIds.Contains(x.DisputableId)) ||
+                (x.DisputableType.ToLower().Contains("other") && matches.OtherIds.Contains(x.DisputableId))
             );
         }
 
@@ -4053,48 +4064,31 @@ public sealed class OperationsReadService : IOperationsReadService
             .Select(x => new
             {
                 Dispute = x,
-                HeadName = x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
+                HeadName = x.Head != null ? ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).Trim() : null,
                 SalesmanName = x.User != null ? x.User.Name : null,
                 HeadWallet = x.Head != null ? (decimal?)x.Head.Wallet : null
             })
             .ToListAsync(ct);
 
-        var flightIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("flight")).Select(i => i.Dispute.DisputableId).ToList();
-        var hotelIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("hotel")).Select(i => i.Dispute.DisputableId).ToList();
-        var visaIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("visa")).Select(i => i.Dispute.DisputableId).ToList();
-        var vfsIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("vfs")).Select(i => i.Dispute.DisputableId).ToList();
-        var holidayIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("holiday")).Select(i => i.Dispute.DisputableId).ToList();
-        var transportIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("transport")).Select(i => i.Dispute.DisputableId).ToList();
-        var otherIds = rawItems.Where(i => (i.Dispute.DisputableType ?? "").ToLower().Contains("other")).Select(i => i.Dispute.DisputableId).ToList();
-
-        var flightDocs = await _db.FlightBookings.AsNoTracking().Where(b => flightIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var hotelDocs = await _db.HotelBookings.AsNoTracking().Where(b => hotelIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var visaDocs = await _db.SalesVisaApplications.AsNoTracking().Where(b => visaIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var vfsDocs = await _db.VfsAppointments.AsNoTracking().Where(b => vfsIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var holidayDocs = await _db.HolidayPackages.AsNoTracking().Where(b => holidayIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var transportDocs = await _db.Transportations.AsNoTracking().Where(b => transportIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
-        var otherDocs = await _db.OtherServices.AsNoTracking().Where(b => otherIds.Contains(b.Id)).ToDictionaryAsync(b => b.Id, b => b.DocumentNumber, ct);
+        var metadataMap = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.ResolveAsync(
+            _db,
+            rawItems.Select(i => (i.Dispute.DisputableType, i.Dispute.DisputableId)),
+            ct);
 
         var items = rawItems.Select(i =>
         {
             var x = i.Dispute;
             var docNum = !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"TXSDISP-{x.Id:D6}";
-            var dt = (x.DisputableType ?? "").ToLower();
-            string? dispDocNo = null;
-            if (dt.Contains("flight")) flightDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("hotel")) hotelDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("visa")) visaDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("vfs")) vfsDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("holiday")) holidayDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("transport")) transportDocs.TryGetValue(x.DisputableId, out dispDocNo);
-            else if (dt.Contains("other")) otherDocs.TryGetValue(x.DisputableId, out dispDocNo);
+            var cat = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.NormalizeCategory(x.DisputableType);
+            metadataMap.TryGetValue((cat, x.DisputableId), out var meta);
+            var headName = !string.IsNullOrWhiteSpace(i.HeadName) ? i.HeadName : meta?.HeadName;
 
             return new TexasPortal.Contracts.Sales.Disputes.DisputeResponse(
                 x.Id,
                 docNum,
                 x.UserId,
-                x.HeadId,
-                i.HeadName,
+                x.HeadId ?? meta?.HeadId,
+                headName,
                 x.DisputableId,
                 x.DisputableType,
                 x.Subject,
@@ -4112,12 +4106,15 @@ public sealed class OperationsReadService : IOperationsReadService
                 x.RefundDate,
                 x.CreatedAt,
                 i.SalesmanName,
-                null,
-                null,
+                meta?.PayableAmount,
+                meta?.ExpectedSupplierCost,
                 i.HeadWallet,
-                dispDocNo,
+                meta?.DocumentNumber,
                 x.Iban,
-                x.Name
+                x.Name,
+                meta?.ClientType,
+                meta?.AgentName,
+                meta?.ApplicantName
             );
         }).ToList();
 
@@ -4133,57 +4130,22 @@ public sealed class OperationsReadService : IOperationsReadService
 
         if (x is null) return null;
 
-        decimal? bookingPayable = null;
-        decimal? bookingSupplierCost = null;
-        string? disputableDocNo = null;
+        var metadataMap = await TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.ResolveAsync(
+            _db,
+            new[] { (x.DisputableType, x.DisputableId) },
+            ct);
+        var cat = TexasPortal.Application.Sales.Disputes.DisputeBookingMetadataHelper.NormalizeCategory(x.DisputableType);
+        metadataMap.TryGetValue((cat, x.DisputableId), out var meta);
 
-        try
-        {
-            var dt = (x.DisputableType ?? "").ToLowerInvariant();
-            if (dt.Contains("flight"))
-            {
-                var f = await _db.FlightBookings.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (f != null) { bookingPayable = f.PayableAmount; disputableDocNo = f.DocumentNumber; }
-            }
-            else if (dt.Contains("hotel"))
-            {
-                var h = await _db.HotelBookings.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (h != null) { bookingPayable = h.PayableAmount; bookingSupplierCost = h.ExpectedSupplierCost; disputableDocNo = h.DocumentNumber; }
-            }
-            else if (dt.Contains("visa"))
-            {
-                var v = await _db.SalesVisaApplications.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (v != null) { bookingPayable = v.PayableAmount; bookingSupplierCost = v.ExpectedSupplierCost; disputableDocNo = v.DocumentNumber; }
-            }
-            else if (dt.Contains("vfs"))
-            {
-                var vf = await _db.VfsAppointments.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (vf != null) { bookingPayable = vf.PayableAmount; bookingSupplierCost = vf.ExpectedSupplierCost; disputableDocNo = vf.DocumentNumber; }
-            }
-            else if (dt.Contains("holiday"))
-            {
-                var hol = await _db.HolidayPackages.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (hol != null) { bookingPayable = hol.PayableAmount; bookingSupplierCost = hol.ExpectedSupplierCost; disputableDocNo = hol.DocumentNumber; }
-            }
-            else if (dt.Contains("transport"))
-            {
-                var tr = await _db.Transportations.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (tr != null) { bookingPayable = tr.PayableAmount; bookingSupplierCost = tr.ExpectedSupplierCost; disputableDocNo = tr.DocumentNumber; }
-            }
-            else if (dt.Contains("other"))
-            {
-                var ot = await _db.OtherServices.AsNoTracking().FirstOrDefaultAsync(b => b.Id == x.DisputableId, ct);
-                if (ot != null) { bookingPayable = ot.PayableAmount; bookingSupplierCost = ot.ExpectedSupplierCost; disputableDocNo = ot.DocumentNumber; }
-            }
-        }
-        catch { }
+        var directHeadName = x.Head != null ? ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).Trim() : null;
+        var headName = !string.IsNullOrWhiteSpace(directHeadName) ? directHeadName : meta?.HeadName;
 
         return new TexasPortal.Contracts.Sales.Disputes.DisputeResponse(
             x.Id,
             !string.IsNullOrWhiteSpace(x.DocumentNumber) ? x.DocumentNumber : $"TXSDISP-{x.Id:D6}",
             x.UserId,
-            x.HeadId,
-            x.Head != null ? (x.Head.FirstName + " " + x.Head.LastName).Trim() : null,
+            x.HeadId ?? meta?.HeadId,
+            headName,
             x.DisputableId,
             x.DisputableType,
             x.Subject,
@@ -4201,12 +4163,15 @@ public sealed class OperationsReadService : IOperationsReadService
             x.RefundDate,
             x.CreatedAt,
             x.User != null ? x.User.Name : null,
-            bookingPayable,
-            bookingSupplierCost,
+            meta?.PayableAmount,
+            meta?.ExpectedSupplierCost,
             x.Head != null ? x.Head.Wallet : null,
-            disputableDocNo,
+            meta?.DocumentNumber,
             x.Iban,
-            x.Name);
+            x.Name,
+            meta?.ClientType,
+            meta?.AgentName,
+            meta?.ApplicantName);
     }
 
     public async Task<TexasPortal.Contracts.Sales.Disputes.DisputesDashboardResponse> GetDisputesDashboardAsync(CancellationToken ct)
