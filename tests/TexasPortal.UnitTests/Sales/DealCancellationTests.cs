@@ -981,4 +981,52 @@ public class DealCancellationTests
         Assert.Single(records);
         Assert.Equal(114.269m, records[0].FinalSupplierCost);
     }
+
+    [Fact]
+    public async Task DealCancelBookingAsync_LongOperatorReason_TruncatesHeadLedgerDescriptionTo255_AndPreservesFullRefundNote()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClient();
+        var svc = CreateWriteService(db, agentsClient);
+
+        db.HeadsDbSet.Add(new Head { Id = 301, FirstName = "RIYAS", LastName = "DAMMAM", Email = "riyas@ex.com", MobileNo = "123", Address = "Dammam", Balance = 0m, Type = "customer" });
+        db.SalesVisaApplicationsDbSet.Add(new SalesVisaApplication
+        {
+            Id = 3321,
+            DocumentNumber = "TXSVISA332165",
+            UserId = 2,
+            ClientType = "customer",
+            HeadId = 301,
+            VisaPackName = "Bahrain 14D",
+            ProcessingStatus = "approved",
+            PaymentStatus = "success",
+            PayableAmount = 13m,
+            ExpectedSupplierCost = 0m,
+            Profit = 0m,
+            OperationClosed = false,
+            Applicants = new List<SalesVisaApplicant>
+            {
+                new SalesVisaApplicant { Id = 33211, FName = "Applicant", LName = "One", PayableAmount = 13m }
+            }
+        });
+        await db.SaveChangesAsync();
+
+        var longReason = "Your application cannot be processed. Please contact us through available channels for further assistance in your application. Please supply your application number (0009585695) to allow us to identify your application quickly.";
+        var res = await svc.DealCancelBookingAsync("Visa", 3321, 1, longReason, 0m, CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Equal(13m, res.RecreditedAmount);
+        Assert.Equal("Deal Cancelled", res.ProcessingStatus);
+
+        var head = await db.HeadsDbSet.FindAsync(301L);
+        Assert.Equal(13m, head!.Balance);
+
+        var ledger = await db.HeadLedgersDbSet.SingleAsync(l => l.ServiceType == "visa_application_deal_cancellation" && l.ServiceId == 3321);
+        Assert.NotNull(ledger.Description);
+        Assert.True(ledger.Description!.Length <= 255, $"Expected <= 255 chars, got {ledger.Description.Length}");
+        Assert.EndsWith("...", ledger.Description);
+
+        var visa = await db.SalesVisaApplicationsDbSet.FindAsync(3321L);
+        Assert.Equal(longReason, visa!.RefundNote);
+    }
 }

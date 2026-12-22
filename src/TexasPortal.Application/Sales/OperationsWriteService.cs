@@ -417,7 +417,7 @@ public sealed class OperationsWriteService : IOperationsWriteService
                         ServiceId = booking.Id,
                         Debit = 0m,
                         Credit = balanceAdjustment,
-                        Description = $"Refund for visa application {booking.DocumentNumber}. Payable: {booking.PayableAmount:N3} BHD. Government/Supplier Fees Paid: {actuallyPaidGovtFees:N3} BHD. Rejection Fee: {rejectionFee:N3} BHD. Balance Adjustment: {balanceAdjustment:N3} BHD.",
+                        Description = TruncateLedgerDescription($"Refund for visa application {booking.DocumentNumber}. Payable: {booking.PayableAmount:N3} BHD. Government/Supplier Fees Paid: {actuallyPaidGovtFees:N3} BHD. Rejection Fee: {rejectionFee:N3} BHD. Balance Adjustment: {balanceAdjustment:N3} BHD."),
                         CreatedAt = DateTime.UtcNow
                     };
                     _db.HeadLedgers.Add(ledger);
@@ -760,7 +760,7 @@ public sealed class OperationsWriteService : IOperationsWriteService
                 HeadId = receipt.HeadId.Value,
                 ServiceType = receipt.Service,
                 ServiceId = receipt.Id,
-                Description = $"Payment approved via Receipt {receipt.ReceiptId}: {receipt.Narration}",
+                Description = TruncateLedgerDescription($"Payment approved via Receipt {receipt.ReceiptId}: {receipt.Narration}"),
                 Debit = 0,
                 Credit = receipt.Amount,
                 CreatedAt = DateTime.UtcNow
@@ -1181,16 +1181,22 @@ END CATCH;
                     correlationId: $"deal-cancel-{profitBookingType.ToLowerInvariant()}-{id}",
                     ct: txCt);
 
-                _db.HeadLedgers.Add(new HeadLedger
+                var ledgerExists = await _db.HeadLedgers.AnyAsync(
+                    l => l.ServiceType == ledgerServiceType && l.ServiceId == id,
+                    txCt);
+                if (!ledgerExists)
                 {
-                    HeadId = head.Id,
-                    ServiceType = ledgerServiceType,
-                    ServiceId = id,
-                    Debit = 0m,
-                    Credit = netRecredit,
-                    Description = description,
-                    CreatedAt = DateTime.UtcNow
-                });
+                    _db.HeadLedgers.Add(new HeadLedger
+                    {
+                        HeadId = head.Id,
+                        ServiceType = ledgerServiceType,
+                        ServiceId = id,
+                        Debit = 0m,
+                        Credit = netRecredit,
+                        Description = TruncateLedgerDescription(description),
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
             }
             else if (isAgent && agentId.HasValue && netRecredit > 0m)
             {
@@ -1202,6 +1208,8 @@ END CATCH;
                     .ToListAsync(txCt);
 
                 decimal remainingRecredit = netRecredit;
+                var baseAgentCid = $"deal-cancel-agent-{profitBookingType.ToLowerInvariant()}-{id}";
+                int agentRecIdx = 0;
                 foreach (var rec in openAgentReceivables)
                 {
                     if (remainingRecredit <= 0m) break;
@@ -1219,12 +1227,13 @@ END CATCH;
                         rec.Status = Domain.Enums.ReceivableStatus.PartiallyPaid;
                     }
 
+                    var recCid = agentRecIdx++ == 0 ? baseAgentCid : $"{baseAgentCid}-{rec.Id}";
                     _db.ReceivableTransactions.Add(new ReceivableTransaction
                     {
                         ReceivableId = rec.Id,
                         TransactionType = Domain.Enums.CreditTransactionType.CreditNote,
                         Amount = -deduction,
-                        CorrelationId = $"deal-cancel-agent-{profitBookingType.ToLowerInvariant()}-{id}",
+                        CorrelationId = recCid,
                         ReferenceId = effectiveDocNo,
                         TransactionDate = DateTime.UtcNow,
                         CreatedBy = processedBy,
@@ -1691,7 +1700,7 @@ END CATCH;
                     ServiceId = booking.Id,
                     Debit = oldPayable,
                     Credit = 0m,
-                    Description = $"Visa Application #{docLabel}",
+                    Description = TruncateLedgerDescription($"Visa Application #{docLabel}"),
                     CreatedAt = booking.CreatedAt ?? DateTime.UtcNow
                 });
             }
@@ -1703,7 +1712,7 @@ END CATCH;
                 ServiceId = booking.Id,
                 Debit = isDecrease ? 0m : delta,
                 Credit = isDecrease ? delta : 0m,
-                Description = adjDesc,
+                Description = TruncateLedgerDescription(adjDesc),
                 CreatedAt = DateTime.UtcNow
             });
 
@@ -1839,5 +1848,12 @@ END CATCH;
             reportedAdjustment,
             isDecrease ? "credit" : "debit"
         );
+    }
+
+    private static string? TruncateLedgerDescription(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        var trimmed = text.Trim();
+        return trimmed.Length <= 255 ? trimmed : $"{trimmed[..252]}...";
     }
 }

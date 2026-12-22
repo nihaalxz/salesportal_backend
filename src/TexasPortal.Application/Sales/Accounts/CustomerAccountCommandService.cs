@@ -323,6 +323,7 @@ public class CustomerAccountCommandService : ICustomerAccountCommandService, ICu
 
         decimal remainingRefund = refundAmount;
         var cid = correlationId ?? $"refund-{bookingNumber}-{Guid.NewGuid():N}";
+        int recIdx = 0;
 
         foreach (var rec in openReceivables)
         {
@@ -347,7 +348,7 @@ public class CustomerAccountCommandService : ICustomerAccountCommandService, ICu
                 ReceivableId = rec.Id,
                 TransactionType = CreditTransactionType.CreditNote,
                 Amount = -recDeduction,
-                CorrelationId = cid,
+                CorrelationId = recIdx++ == 0 ? cid : $"{cid}-{rec.Id}",
                 ReferenceId = bookingNumber,
                 TransactionDate = DateTime.UtcNow,
                 CreatedBy = createdBy,
