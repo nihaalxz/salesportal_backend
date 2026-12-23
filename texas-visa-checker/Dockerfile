@@ -11,9 +11,10 @@ FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
 WORKDIR /app
 
 # Install Playwright Chromium + OS dependencies cleanly during image build
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY --from=build /app/publish .
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && dotnet exec /app/Microsoft.Playwright.dll install chromium --with-deps \
+    && dotnet exec --runtimeconfig /app/TexasVisaChecker.runtimeconfig.json --depsfile /app/TexasVisaChecker.deps.json /app/Microsoft.Playwright.dll install chromium --with-deps \
     && rm -rf /var/lib/apt/lists/*
 
 ENV ASPNETCORE_URLS=http://+:8080
