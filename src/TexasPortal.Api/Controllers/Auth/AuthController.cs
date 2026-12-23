@@ -106,8 +106,8 @@ public sealed class AuthController : ControllerBase
             return Unauthorized();
 
         var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
-        if (user is null)
-            return NotFound();
+        if (user is null || !user.IsActive)
+            return Unauthorized();
 
         var response = new MeResponse(
             Id:    userId,

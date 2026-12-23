@@ -1945,15 +1945,17 @@ public sealed class InternalOperationsController : ControllerBase
     [HttpPut("users/{id:long}/password")]
     public async Task<IActionResult> ResetUserPassword([FromRoute] long id, [FromBody] Dictionary<string, string> body, CancellationToken ct)
     {
+        if (!body.TryGetValue("newPassword", out var newPassword) || string.IsNullOrWhiteSpace(newPassword) || newPassword.Trim().Length < 6)
+        {
+            return BadRequest(new { Message = "Password must be at least 6 characters long." });
+        }
+
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null) return NotFound(new { Message = "User not found in Sales Portal." });
 
-        if (body.TryGetValue("newPassword", out var newPassword) && !string.IsNullOrWhiteSpace(newPassword))
-        {
-            user.Password = BCrypt.Net.BCrypt.HashPassword(newPassword, workFactor: 12);
-            user.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(ct);
-        }
+        user.Password = BCrypt.Net.BCrypt.HashPassword(newPassword.Trim(), workFactor: 12);
+        user.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
 
         return Ok(new { Message = "Sales Portal user password reset successfully." });
     }
