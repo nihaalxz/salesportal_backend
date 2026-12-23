@@ -392,8 +392,9 @@ public class SalesmanProfitService : ISalesmanProfitService
             await _db.SaveChangesAsync(ct);
         }
 
-        // Add audit adjustment row for Rejection Profit
-        var rejKey = $"VISA-REJECTION-{record.BookingId}";
+        // Add audit adjustment row for Rejection / Deal Cancellation Profit
+        var isVisa = string.Equals(normType, "Visa", StringComparison.OrdinalIgnoreCase);
+        var rejKey = isVisa ? $"VISA-REJECTION-{record.BookingId}" : $"{normType.ToUpperInvariant()}-DEAL-CANCEL-{record.BookingId}";
         var existingRej = await _db.SalesmanProfitAdjustments.FirstOrDefaultAsync(a => a.IdempotencyKey == rejKey, ct);
         if (existingRej == null)
         {
@@ -406,10 +407,12 @@ public class SalesmanProfitService : ISalesmanProfitService
                 DocumentNumber = record.DocumentNumber,
                 AdjustmentType = SalesmanProfitAdjustmentType.RejectionProfit,
                 Amount = rejectionFee,
-                ReferenceType = "VisaRejection",
+                ReferenceType = isVisa ? "VisaRejection" : "DealCancellation",
                 ReferenceId = bookingId.ToString(),
                 IdempotencyKey = rejKey,
-                Description = $"Visa rejection profit equal to rejection fee {rejectionFee} BHD",
+                Description = isVisa
+                    ? $"Visa rejection profit equal to rejection fee {rejectionFee} BHD"
+                    : $"{normType} deal cancellation profit equal to deduction {rejectionFee} BHD",
                 CreatedAt = DateTime.UtcNow
             };
             _db.SalesmanProfitAdjustments.Add(rejAdj);
@@ -1513,14 +1516,20 @@ public class SalesmanProfitService : ISalesmanProfitService
                 var vfs = await _db.VfsAppointments.AsNoTracking()
                     .FirstOrDefaultAsync(x => (bId > 0 && x.Id == bId) || (x.DocumentNumber != null && x.DocumentNumber == bookingIdOrRef), ct);
                 if (vfs != null)
-                    return (vfs.CreatedBy, vfs.Id, vfs.DocumentNumber, vfs.PayableAmount, vfs.ExpectedSupplierCost, vfs.CreatedAt ?? DateTime.UtcNow, vfs.IsInhouse && vfs.ExpectedSupplierCost == 0m && (!vfs.SupplierId.HasValue || vfs.SupplierId.Value <= 0), false, 0m, vfs.ProcessingStatus, vfs.IsDealClosed);
+                {
+                    var isCancelled = IsDealCancelledStatus(vfs.ProcessingStatus);
+                    return (vfs.CreatedBy, vfs.Id, vfs.DocumentNumber, vfs.PayableAmount, vfs.ExpectedSupplierCost, vfs.CreatedAt ?? DateTime.UtcNow, vfs.IsInhouse && vfs.ExpectedSupplierCost == 0m && (!vfs.SupplierId.HasValue || vfs.SupplierId.Value <= 0), isCancelled, isCancelled ? vfs.Profit : 0m, vfs.ProcessingStatus, vfs.IsDealClosed);
+                }
                 break;
 
             case "Holiday":
                 var hol = await _db.HolidayPackages.AsNoTracking()
                     .FirstOrDefaultAsync(x => (bId > 0 && x.Id == bId) || (x.DocumentNumber != null && x.DocumentNumber == bookingIdOrRef), ct);
                 if (hol != null)
-                    return (hol.CreatedBy, hol.Id, hol.DocumentNumber, hol.PayableAmount, hol.ExpectedSupplierCost, hol.CreatedAt ?? DateTime.UtcNow, hol.IsInhouse && hol.ExpectedSupplierCost == 0m && (!hol.SupplierId.HasValue || hol.SupplierId.Value <= 0), false, 0m, hol.ProcessingStatus, hol.IsDealClosed);
+                {
+                    var isCancelled = IsDealCancelledStatus(hol.ProcessingStatus);
+                    return (hol.CreatedBy, hol.Id, hol.DocumentNumber, hol.PayableAmount, hol.ExpectedSupplierCost, hol.CreatedAt ?? DateTime.UtcNow, hol.IsInhouse && hol.ExpectedSupplierCost == 0m && (!hol.SupplierId.HasValue || hol.SupplierId.Value <= 0), isCancelled, isCancelled ? hol.Profit : 0m, hol.ProcessingStatus, hol.IsDealClosed);
+                }
                 break;
 
             case "Flight":
@@ -1534,7 +1543,8 @@ public class SalesmanProfitService : ISalesmanProfitService
                     bool isFlightInhouse = (fli.Passengers != null && fli.Passengers.Count > 0
                         ? fli.Passengers.All(p => p.IsInhouse)
                         : fli.IsInhouse) && flightExpectedCost == 0m;
-                    return (fli.UserId, fli.Id, fli.DocumentNumber, fli.PayableAmount, flightExpectedCost, fli.CreatedAt ?? DateTime.UtcNow, isFlightInhouse, false, 0m, fli.ProcessingStatus, fli.IsDealClosed);
+                    var isCancelled = IsDealCancelledStatus(fli.ProcessingStatus);
+                    return (fli.UserId, fli.Id, fli.DocumentNumber, fli.PayableAmount, flightExpectedCost, fli.CreatedAt ?? DateTime.UtcNow, isFlightInhouse, isCancelled, isCancelled ? fli.Profit : 0m, fli.ProcessingStatus, fli.IsDealClosed);
                 }
                 break;
 
@@ -1542,26 +1552,39 @@ public class SalesmanProfitService : ISalesmanProfitService
                 var hot = await _db.HotelBookings.AsNoTracking()
                     .FirstOrDefaultAsync(x => (bId > 0 && x.Id == bId) || (x.DocumentNumber != null && x.DocumentNumber == bookingIdOrRef), ct);
                 if (hot != null)
-                    return (hot.UserId, hot.Id, hot.DocumentNumber, hot.PayableAmount, hot.ExpectedSupplierCost, hot.CreatedAt ?? DateTime.UtcNow, hot.IsInhouse && hot.ExpectedSupplierCost == 0m && (!hot.SupplierId.HasValue || hot.SupplierId.Value <= 0), false, 0m, hot.ProcessingStatus, hot.IsDealClosed);
+                {
+                    var isCancelled = IsDealCancelledStatus(hot.ProcessingStatus);
+                    return (hot.UserId, hot.Id, hot.DocumentNumber, hot.PayableAmount, hot.ExpectedSupplierCost, hot.CreatedAt ?? DateTime.UtcNow, hot.IsInhouse && hot.ExpectedSupplierCost == 0m && (!hot.SupplierId.HasValue || hot.SupplierId.Value <= 0), isCancelled, isCancelled ? hot.Profit : 0m, hot.ProcessingStatus, hot.IsDealClosed);
+                }
                 break;
 
             case "Transport":
                 var tr = await _db.Transportations.AsNoTracking()
                     .FirstOrDefaultAsync(x => (bId > 0 && x.Id == bId) || (x.DocumentNumber != null && x.DocumentNumber == bookingIdOrRef), ct);
                 if (tr != null)
-                    return (tr.CreatedBy, tr.Id, tr.DocumentNumber, tr.PayableAmount, tr.ExpectedSupplierCost, tr.CreatedAt ?? DateTime.UtcNow, tr.IsInhouse && tr.ExpectedSupplierCost == 0m && (!tr.SupplierId.HasValue || tr.SupplierId.Value <= 0), false, 0m, tr.ProcessingStatus, tr.IsDealClosed);
+                {
+                    var isCancelled = IsDealCancelledStatus(tr.ProcessingStatus);
+                    return (tr.CreatedBy, tr.Id, tr.DocumentNumber, tr.PayableAmount, tr.ExpectedSupplierCost, tr.CreatedAt ?? DateTime.UtcNow, tr.IsInhouse && tr.ExpectedSupplierCost == 0m && (!tr.SupplierId.HasValue || tr.SupplierId.Value <= 0), isCancelled, isCancelled ? tr.Profit : 0m, tr.ProcessingStatus, tr.IsDealClosed);
+                }
                 break;
 
             case "Other":
                 var ot = await _db.OtherServices.AsNoTracking()
                     .FirstOrDefaultAsync(x => (bId > 0 && x.Id == bId) || (x.DocumentNumber != null && x.DocumentNumber == bookingIdOrRef), ct);
                 if (ot != null)
-                    return (ot.CreatedBy, ot.Id, ot.DocumentNumber, ot.PayableAmount, ot.ExpectedSupplierCost, ot.CreatedAt ?? DateTime.UtcNow, ot.IsInhouse && ot.ExpectedSupplierCost == 0m && (!ot.SupplierId.HasValue || ot.SupplierId.Value <= 0), false, 0m, ot.ProcessingStatus, ot.IsDealClosed);
+                {
+                    var isCancelled = IsDealCancelledStatus(ot.ProcessingStatus);
+                    return (ot.CreatedBy, ot.Id, ot.DocumentNumber, ot.PayableAmount, ot.ExpectedSupplierCost, ot.CreatedAt ?? DateTime.UtcNow, ot.IsInhouse && ot.ExpectedSupplierCost == 0m && (!ot.SupplierId.HasValue || ot.SupplierId.Value <= 0), isCancelled, isCancelled ? ot.Profit : 0m, ot.ProcessingStatus, ot.IsDealClosed);
+                }
                 break;
         }
 
         return (0, 0, null, 0m, 0m, DateTime.UtcNow, false, false, 0m, null, false);
     }
+
+    private static bool IsDealCancelledStatus(string? status) =>
+        string.Equals(status, "deal cancelled", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "deal_cancelled", StringComparison.OrdinalIgnoreCase);
 
     private async Task SyncBookingProfitEntityAndUserTotalAsync(string normType, long bookingId, decimal profitAmount, long salesmanId, CancellationToken ct)
     {

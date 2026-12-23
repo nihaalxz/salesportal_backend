@@ -611,10 +611,11 @@ public class DealCancellationTests
         Assert.False(tooHigh.Success);
         Assert.Equal(400, tooHigh.StatusCode);
 
-        // Non-Visa deduction is rejected
-        var vfsBlocked = await svc.DealCancelBookingAsync("vfs", 19, 99, "Try deduction on VFS", 2m, CancellationToken.None);
-        Assert.False(vfsBlocked.Success);
-        Assert.Equal(400, vfsBlocked.StatusCode);
+        // Additional deduction is now supported across non-Visa services as well (VFS #19 Payable = 50, Cost = 0, Deduction = 2 => Recredit = 48)
+        var vfsWithDeduction = await svc.DealCancelBookingAsync("vfs", 19, 99, "Retain VFS admin fee", 2m, CancellationToken.None);
+        Assert.True(vfsWithDeduction.Success);
+        Assert.Equal(2m, vfsWithDeduction.AdditionalDeduction);
+        Assert.Equal(48m, vfsWithDeduction.RecreditedAmount);
 
         // Valid 3.000 BHD deduction on Visa keeps 3.000 BHD profit and recredits 42.000 BHD
         var ok = await svc.DealCancelBookingAsync("visa", 41, 99, "Retain admin/sales margin", 3m, CancellationToken.None);
@@ -631,15 +632,16 @@ public class DealCancellationTests
         Assert.All(visa.Applicants, a => Assert.Equal(1.5m, a.Profit));
 
         var head = await db.HeadsDbSet.FindAsync(50L);
-        Assert.Equal(52m, head!.Balance); // 10 + 42 recredit
+        Assert.Equal(100m, head!.Balance); // 10 + 48 (VFS) + 42 (Visa) recredit
 
         var ledger = await db.HeadLedgersDbSet.FirstOrDefaultAsync(l => l.HeadId == 50 && l.ServiceType == "visa_application_deal_cancellation");
         Assert.NotNull(ledger);
         Assert.Equal(42m, ledger!.Credit);
         Assert.Contains("additional deduction: 3.000 BHD", ledger.Description);
 
-        Assert.Single(profitSpy.FinalizedRejections);
-        Assert.Equal(("Visa", 41L, 3m), profitSpy.FinalizedRejections[0]);
+        Assert.Equal(2, profitSpy.FinalizedRejections.Count);
+        Assert.Equal(("VFS", 19L, 2m), profitSpy.FinalizedRejections[0]);
+        Assert.Equal(("Visa", 41L, 3m), profitSpy.FinalizedRejections[1]);
     }
 
     [Fact]
@@ -983,6 +985,87 @@ public class DealCancellationTests
     }
 
     [Fact]
+    public async Task DealCancelBookingAsync_FlightHotelTransportOther_WithAdditionalDeduction_RecreditsHeadAndAgent()
+    {
+        await using var db = CreateInMemoryDb();
+        var agentsClient = new FakeAgentsClientWithSummary();
+
+        db.HeadsDbSet.Add(new Head { Id = 201, FirstName = "Customer", LastName = "One", Email = "c1@ex.com", MobileNo = "123", Address = "Manama", Balance = 10m, Type = "customer" });
+
+        db.FlightBookingsDbSet.Add(new FlightBooking
+        {
+            Id = 501, DocumentNumber = "TXSFLT501", UserId = 3, ClientType = "customer", HeadId = 201,
+            FromLocation = "BAH", ToLocation = "DXB", PaymentMethod = "credit", PaymentStatus = "success",
+            ProcessingStatus = "pending", PayableAmount = 100m
+        });
+        db.HotelBookingsDbSet.Add(new HotelBooking
+        {
+            Id = 502, DocumentNumber = "TXSHOTL502", UserId = 3, ClientType = "customer", HeadId = 201,
+            GuestName = "Alice", Country = "UAE", Days = 2, CheckInDate = DateTime.UtcNow, PaymentMethod = "credit",
+            PaymentStatus = "success", ProcessingStatus = "pending", PayableAmount = 80m
+        });
+        db.TransportationsDbSet.Add(new Transportation
+        {
+            Id = 503, DocumentNumber = "TXSTRANS503", CreatedBy = 3, ClientType = "agent", AgentId = 88,
+            Name = "Airport Pickup", Pickup = "BAH", Drop = "Hotel", PaymentMethod = "wallet",
+            PaymentStatus = "success", ProcessingStatus = "pending", PayableAmount = 40m
+        });
+        db.OtherServicesDbSet.Add(new OtherService
+        {
+            Id = 504, DocumentNumber = "TXSOTHR504", CreatedBy = 3, ClientType = "customer", HeadId = 201,
+            Name = "VIP Lounge", ServiceName = "Meet & Greet", PaymentMethod = "credit",
+            PaymentStatus = "success", ProcessingStatus = "confirmed", PayableAmount = 30m
+        });
+
+        agentsClient.Summaries[("Flight", "501")] = new BookingSupplierPaymentSummary("Flight", "501", 25m, new List<ApprovedSupplierPaymentItem> { new(1, 25m, null, null, "Approved", DateTime.UtcNow) });
+        agentsClient.Summaries[("Hotel", "502")] = new BookingSupplierPaymentSummary("Hotel", "502", 10m, new List<ApprovedSupplierPaymentItem> { new(2, 10m, null, null, "Approved", DateTime.UtcNow) });
+        agentsClient.Summaries[("Transport", "503")] = new BookingSupplierPaymentSummary("Transport", "503", 5m, new List<ApprovedSupplierPaymentItem> { new(3, 5m, null, null, "Approved", DateTime.UtcNow) });
+        await db.SaveChangesAsync();
+
+        var querySvc = new CustomerAccountQueryService(db, agentsClient);
+        var recSvc = new ReceivableService(db, null!);
+        var cmdSvc = new CustomerAccountCommandService(db, new PaymentAllocationEngine(), querySvc, recSvc, agentsClient);
+        var profitSpy = new NoopProfitService();
+        var svc = new OperationsWriteService(
+            db, new FakeQueueNotification(), new FakeReconciliationService(),
+            new FakeLedgerNotification(), new FakeWalletNotification(), profitSpy,
+            agentsClient, cmdSvc, new FakeOutstandingNotification());
+
+        // Flight: 100 - 25 approved cost - 5 deduction = 70 recredit
+        var flt = await svc.DealCancelBookingAsync("flight", 501, 1, "Cancelled flight", 5m, CancellationToken.None);
+        Assert.True(flt.Success);
+        Assert.Equal("Flight", flt.ServiceType);
+        Assert.Equal(25m, flt.ApprovedSupplierCost);
+        Assert.Equal(5m, flt.AdditionalDeduction);
+        Assert.Equal(70m, flt.RecreditedAmount);
+
+        // Hotel: 80 - 10 - 0 = 70 recredit
+        var hot = await svc.DealCancelBookingAsync("hotel", 502, 1, "Cancelled hotel", 0m, CancellationToken.None);
+        Assert.True(hot.Success);
+        Assert.Equal(70m, hot.RecreditedAmount);
+
+        // Transport (Agent): 40 - 5 - 3 = 32 agent wallet credit
+        var trn = await svc.DealCancelBookingAsync("transport", 503, 1, "Cancelled transport", 3m, CancellationToken.None);
+        Assert.True(trn.Success);
+        Assert.Equal("agent", trn.RecipientType);
+        Assert.Equal(32m, trn.RecreditedAmount);
+        Assert.Contains(agentsClient.Credits, c => c.AgentId == 88 && c.Amount == 32m);
+
+        // Other: 30 - 0 - 4 = 26 recredit
+        var oth = await svc.DealCancelBookingAsync("other", 504, 1, "Cancelled other", 4m, CancellationToken.None);
+        Assert.True(oth.Success);
+        Assert.Equal(26m, oth.RecreditedAmount);
+
+        var head = await db.HeadsDbSet.FindAsync(201L);
+        Assert.Equal(10m + 70m + 70m + 26m, head!.Balance);
+
+        // Duplicate blocked
+        var dup = await svc.DealCancelBookingAsync("flight", 501, 1, "Again", 0m, CancellationToken.None);
+        Assert.False(dup.Success);
+        Assert.Equal(409, dup.StatusCode);
+    }
+
+    [Fact]
     public async Task DealCancelBookingAsync_LongOperatorReason_TruncatesHeadLedgerDescriptionTo255_AndPreservesFullRefundNote()
     {
         await using var db = CreateInMemoryDb();
@@ -1028,5 +1111,34 @@ public class DealCancellationTests
 
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(3321L);
         Assert.Equal(longReason, visa!.RefundNote);
+    }
+
+    private sealed class FakeAgentsClientWithSummary : IAgentsApiClient
+    {
+        public Dictionary<(string, string), BookingSupplierPaymentSummary> Summaries { get; } = new();
+        public List<(long AgentId, decimal Amount, string Description)> Credits { get; } = new();
+
+        public Task CreditAgentWalletAsync(long agentId, decimal amount, string description, CancellationToken ct)
+        {
+            Credits.Add((agentId, amount, description));
+            return Task.CompletedTask;
+        }
+        public Task DebitAgentWalletAsync(long agentId, decimal amount, string description, CancellationToken ct) => Task.CompletedTask;
+        public Task<List<HeadLookupResponse>> GetAgentsAsync(long salesmanId, string? search, int limit, CancellationToken ct) => Task.FromResult(new List<HeadLookupResponse>());
+        public Task<HeadLookupResponse?> GetAgentByIdAsync(long agentId, CancellationToken ct) => Task.FromResult<HeadLookupResponse?>(null);
+        public Task<List<BankResponse>> GetBanksAsync(CancellationToken ct) => Task.FromResult(new List<BankResponse>());
+        public Task<List<SupplierResponse>> GetSuppliersAsync(CancellationToken ct) => Task.FromResult(new List<SupplierResponse>());
+        public Task<List<VisaCountryMasterResponse>> GetVisaCountriesAsync(CancellationToken ct = default) => Task.FromResult(new List<VisaCountryMasterResponse>());
+        public Task<List<VisaPackageMasterResponse>> GetVisaPackagesAsync(long? countryId = null, CancellationToken ct = default) => Task.FromResult(new List<VisaPackageMasterResponse>());
+        public Task<PagedResponse<HeadLedgerEntryResponse>> GetAgentLedgerAsync(long agentId, int page, int pageSize, CancellationToken ct) => Task.FromResult(PagedResponse<HeadLedgerEntryResponse>.Create([], 0, page, pageSize));
+        public Task CreateGovtSupplierPaymentAsync(long supplierId, decimal amount, string? referenceNumber, string? externalReference, string? serviceType, string? description, long? createdByUserId = null, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SyncGovtSupplierPaymentsAsync(string externalReference, string serviceType, long? createdByUserId, List<GovtFeeSyncItem> fees, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<(bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)> CheckSalesReturnAsync(string serviceType, string serviceId, CancellationToken ct = default) => Task.FromResult((false, (decimal?)null, false, (decimal?)null));
+        public Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default)
+        {
+            if (Summaries.TryGetValue((serviceType, externalReference), out var sum)) return Task.FromResult<BookingSupplierPaymentSummary?>(sum);
+            return Task.FromResult<BookingSupplierPaymentSummary?>(null);
+        }
+        public Task<string?> GetBookingApproverAsync(string serviceType, string bookingId, string? docNumber = null, CancellationToken ct = default) => Task.FromResult<string?>(null);
     }
 }
