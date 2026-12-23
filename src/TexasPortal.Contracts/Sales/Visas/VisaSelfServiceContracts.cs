@@ -93,7 +93,8 @@ public sealed record AiTrackedVisaItemDto(
     string AiGovernmentStatus,
     bool CheckedByAi,
     DateTime? LastAiCheckedAtUtc,
-    DateTime? CreatedAtUtc
+    DateTime? CreatedAtUtc,
+    string? ApplicantWithPassports = null
 );
 
 public sealed record AiTrackedVisaSummaryCountsDto(

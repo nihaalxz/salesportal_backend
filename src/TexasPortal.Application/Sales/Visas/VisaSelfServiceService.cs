@@ -533,12 +533,25 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 headName = app.ClientType == "agent" ? "Agent" : "Customer";
             }
 
-            var applicantNamesList = app.Applicants
-                .OrderBy(a => a.Id)
+            var orderedApplicants = app.Applicants.OrderBy(a => a.Id).ToList();
+            var applicantNamesList = orderedApplicants
                 .Select(BuildApplicantFullName)
                 .Where(n => !string.IsNullOrWhiteSpace(n))
                 .ToList();
             var applicantNames = applicantNamesList.Count > 0 ? string.Join(", ", applicantNamesList) : "—";
+
+            var applicantWithPassportsList = orderedApplicants
+                .Select(a =>
+                {
+                    var name = BuildApplicantFullName(a);
+                    var passport = string.IsNullOrWhiteSpace(a.PassportNo) ? null : a.PassportNo.Trim();
+                    return passport != null ? $"{name} (Passport: {passport})" : name;
+                })
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .ToList();
+            var applicantWithPassports = applicantWithPassportsList.Count > 0
+                ? string.Join(", ", applicantWithPassportsList)
+                : applicantNames;
 
             matched.Add(new AiTrackedVisaItemDto(
                 ApplicationId: app.Id,
@@ -553,7 +566,8 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 AiGovernmentStatus: canonicalAiStatus,
                 CheckedByAi: true,
                 LastAiCheckedAtUtc: ToUtc(ops.LastVerifiedGovernmentStatusUtc),
-                CreatedAtUtc: ToUtc(app.CreatedAt)
+                CreatedAtUtc: ToUtc(app.CreatedAt),
+                ApplicantWithPassports: applicantWithPassports
             ));
         }
 

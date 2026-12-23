@@ -647,7 +647,7 @@ public sealed class VisaSelfServiceTests
         {
             Id = 501, DocumentNumber = "TXS-AI-501", UserId = 10, HeadId = 1, CountryId = 1, VisaPackId = 1, VisaPackName = "Bahrain 14D",
             ClientType = "customer", ProcessingStatus = "approved", PaymentStatus = "success", CreatedAt = DateTime.UtcNow,
-            Applicants = { new SalesVisaApplicant { Id = 5011, FName = "Zaid", LName = "Noor" } }
+            Applicants = { new SalesVisaApplicant { Id = 5011, FName = "Zaid", LName = "Noor", PassportNo = "P501" } }
         });
 
         // 2. Owned Bahrain, AI Checked, Rejected -> INCLUDED
@@ -719,7 +719,7 @@ public sealed class VisaSelfServiceTests
         Assert.Equal(2, allRes.Summary.ApprovedCount); // includes Approved + Printed
         Assert.Equal(1, allRes.Summary.PrintedCount);
         Assert.Equal(1, allRes.Summary.RejectedCount);
-        Assert.Contains(allRes.Items, i => i.ApplicationId == 501 && i.HeadName == "Ali Hassan" && i.ApplicantNames == "Zaid Noor" && i.VisaPackageName == "Bahrain 14D" && i.AiGovernmentStatus == "Approved");
+        Assert.Contains(allRes.Items, i => i.ApplicationId == 501 && i.HeadName == "Ali Hassan" && i.ApplicantNames == "Zaid Noor" && i.ApplicantWithPassports == "Zaid Noor (Passport: P501)" && i.VisaPackageName == "Bahrain 14D" && i.AiGovernmentStatus == "Approved");
         Assert.Contains(allRes.Items, i => i.ApplicationId == 502 && i.AiGovernmentStatus == "Rejected");
         Assert.Contains(allRes.Items, i => i.ApplicationId == 507 && i.ApplicantNames == "Kashim Ansari" && i.AiGovernmentStatus == "Printed");
         Assert.False(readDb.ChangeTracker.HasChanges());
