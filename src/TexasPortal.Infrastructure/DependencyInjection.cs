@@ -139,8 +139,11 @@ public static class DependencyInjection
         services.AddScoped<TexasPortal.Application.Sales.Email.IEmailService, TexasPortal.Infrastructure.Services.Email.EmailService>();
         services.AddScoped<TexasPortal.Application.Sales.Email.IAiEmailDraftService, TexasPortal.Infrastructure.Services.Email.OllamaEmailDraftService>();
 
-        // Free self-hosted Passport OCR integration (OpenCV + RapidOCR/Tesseract + ICAO 9303 MRZ)
-        services.AddScoped<TexasPortal.Application.Sales.Ocr.IPassportOcrService, TexasPortal.Infrastructure.Services.Ocr.HttpPassportOcrService>();
+        // Passport OCR integration (Gemini 3.5 Flash Lite Vision primary, optional HTTP sidecar fallback)
+        services.AddHttpClient(TexasPortal.Infrastructure.Services.Ocr.GeminiPassportOcrService.HttpClientName);
+        services.AddScoped<TexasPortal.Infrastructure.Services.Ocr.GeminiPassportOcrService>();
+        services.AddScoped<TexasPortal.Infrastructure.Services.Ocr.HttpPassportOcrService>();
+        services.AddScoped<TexasPortal.Application.Sales.Ocr.IPassportOcrService, TexasPortal.Infrastructure.Services.Ocr.RoutingPassportOcrService>();
 
         return services;
     }
