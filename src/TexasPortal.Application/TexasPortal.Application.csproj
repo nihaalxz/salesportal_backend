@@ -13,6 +13,12 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\texas-logo-email.png" />
+    <EmbeddedResource Include="Assets\email-stars.png" />
+    <EmbeddedResource Include="Assets\email-plane-trail.png" />
+    <EmbeddedResource Include="Assets\email-google-g.png" />
+    <EmbeddedResource Include="Assets\email-social-instagram.png" />
+    <EmbeddedResource Include="Assets\email-social-facebook.png" />
+    <EmbeddedResource Include="Assets\email-social-linkedin.png" />
   </ItemGroup>
 
   <PropertyGroup>

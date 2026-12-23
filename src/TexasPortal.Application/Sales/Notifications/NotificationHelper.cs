@@ -34,14 +34,26 @@ public static class NotificationHelper
     private const string EmbeddedEmailLogoResourceName = "TexasPortal.Application.Assets.texas-logo-email.png";
     private const string FallbackRemoteLogoUrl = "https://admin.texastravelsbh.com/assets/images/texas-logo.png";
     private const string LogoContentId = "texas-logo";
-    private static readonly Lazy<byte[]?> CachedEmailLogoBytes = new(LoadEmbeddedEmailLogoBytes);
 
-    private static byte[]? LoadEmbeddedEmailLogoBytes()
+    public const string GoogleReviewUrl = "https://share.google/MB8rnNcspLCuVvKCN";
+    public const string InstagramUrl = "https://www.instagram.com/texas_travel_tourism/?hl=en";
+    public const string FacebookUrl = "https://www.facebook.com/texas.travel.tourism/";
+    public const string LinkedInUrl = "https://www.linkedin.com/in/sharaf-thayyil-a076a4224/";
+
+    private static readonly Lazy<byte[]?> CachedEmailLogoBytes = new(() => LoadEmbeddedAssetBytes(EmbeddedEmailLogoResourceName));
+    private static readonly Lazy<byte[]?> CachedStarsBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-stars.png"));
+    private static readonly Lazy<byte[]?> CachedPlaneTrailBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-plane-trail.png"));
+    private static readonly Lazy<byte[]?> CachedGoogleGBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-google-g.png"));
+    private static readonly Lazy<byte[]?> CachedInstagramBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-social-instagram.png"));
+    private static readonly Lazy<byte[]?> CachedFacebookBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-social-facebook.png"));
+    private static readonly Lazy<byte[]?> CachedLinkedInBytes = new(() => LoadEmbeddedAssetBytes("TexasPortal.Application.Assets.email-social-linkedin.png"));
+
+    private static byte[]? LoadEmbeddedAssetBytes(string resourceName)
     {
         try
         {
             var assembly = Assembly.GetExecutingAssembly();
-            using var stream = assembly.GetManifestResourceStream(EmbeddedEmailLogoResourceName);
+            using var stream = assembly.GetManifestResourceStream(resourceName);
             if (stream != null)
             {
                 using var ms = new MemoryStream();
@@ -51,7 +63,7 @@ public static class NotificationHelper
         }
         catch
         {
-            // Fall back to remote URL when embedded resource is unavailable
+            // Fall back gracefully when embedded resource is unavailable
         }
         return null;
     }
@@ -289,14 +301,57 @@ public static class NotificationHelper
             logoSrc = FallbackRemoteLogoUrl;
         }
 
-        var supportHref = !string.IsNullOrWhiteSpace(SenderEmail)
-            ? $"mailto:{WebUtility.HtmlEncode(SenderEmail.Trim())}"
-            : "mailto:info@sales.texastravels.bh";
+        var previewReplacements = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? AttachPngResource(string fileName, string contentId, byte[]? bytes)
+        {
+            if (bytes is not { Length: > 0 }) return null;
+            var res = bodyBuilder.LinkedResources.Add(fileName, bytes, ContentType.Parse("image/png"));
+            res.ContentId = contentId;
+            res.ContentDisposition = new ContentDisposition(ContentDisposition.Inline);
+            var cidRef = $"cid:{contentId}";
+            previewReplacements[cidRef] = $"data:image/png;base64,{Convert.ToBase64String(bytes)}";
+            return cidRef;
+        }
+
+        var starsSrc = AttachPngResource("email-stars.png", "email-stars", CachedStarsBytes.Value);
+        var planeSrc = AttachPngResource("email-plane-trail.png", "email-plane-trail", CachedPlaneTrailBytes.Value);
+        var googleGSrc = AttachPngResource("email-google-g.png", "email-google-g", CachedGoogleGBytes.Value);
+        var instagramSrc = AttachPngResource("email-social-instagram.png", "email-social-instagram", CachedInstagramBytes.Value);
+        var facebookSrc = AttachPngResource("email-social-facebook.png", "email-social-facebook", CachedFacebookBytes.Value);
+        var linkedInSrc = AttachPngResource("email-social-linkedin.png", "email-social-linkedin", CachedLinkedInBytes.Value);
 
         var encodedCategory = WebUtility.HtmlEncode(categoryLabel);
         var encodedHeading = WebUtility.HtmlEncode(headingText);
         var encodedRecipient = WebUtility.HtmlEncode(recipientName);
         var encodedIntro = WebUtility.HtmlEncode(introText);
+
+        var starsHtml = starsSrc != null
+            ? $@"<img src=""{starsSrc}"" alt=""5 Stars"" width=""116"" height=""21"" style=""display:block;border:0;height:auto;"">"
+            : @"<span style=""font-size:18px;letter-spacing:2px;color:#fbbf24;"">&#9733;&#9733;&#9733;&#9733;&#9733;</span>";
+
+        var planeHtml = planeSrc != null
+            ? $@"<img src=""{planeSrc}"" alt="""" width=""116"" height=""32"" style=""display:block;border:0;height:auto;"">"
+            : string.Empty;
+
+        var googleIconHtml = googleGSrc != null
+            ? $@"<td style=""vertical-align:middle;padding-right:8px;""><img src=""{googleGSrc}"" alt=""G"" width=""24"" height=""24"" style=""display:block;border:0;border-radius:50%;""></td>"
+            : string.Empty;
+
+        string BuildSocialIconHtml(string? src, string url, string label, string fallbackText)
+        {
+            var encodedUrl = WebUtility.HtmlEncode(url);
+            var encodedLabel = WebUtility.HtmlEncode(label);
+            var inner = src != null
+                ? $@"<img src=""{src}"" alt=""{encodedLabel}"" width=""36"" height=""36"" style=""display:block;border:0;border-radius:50%;"">"
+                : $@"<span style=""display:inline-block;width:36px;height:36px;line-height:36px;text-align:center;border-radius:50%;background:#ffffff;border:1px solid #e3defa;color:#3b2a8f;font-size:12px;font-weight:bold;"">{fallbackText}</span>";
+
+            return $@"<td style=""padding:0 5px;vertical-align:middle;""><a href=""{encodedUrl}"" target=""_blank"" rel=""noopener noreferrer"" title=""{encodedLabel}"" style=""display:inline-block;text-decoration:none;"">{inner}</a></td>";
+        }
+
+        var socialIconsHtml =
+            BuildSocialIconHtml(instagramSrc, InstagramUrl, "Follow us on Instagram", "IG") +
+            BuildSocialIconHtml(facebookSrc, FacebookUrl, "Follow us on Facebook", "f") +
+            BuildSocialIconHtml(linkedInSrc, LinkedInUrl, "Follow us on LinkedIn", "in");
 
         var rowsHtml = new StringBuilder();
         var plainRows = new StringBuilder();
@@ -337,6 +392,11 @@ public static class NotificationHelper
             $"Dear {recipientName},{Environment.NewLine}" +
             $"{introText}{Environment.NewLine}{Environment.NewLine}" +
             $"{plainRows}{Environment.NewLine}" +
+            $"How was your experience? Rate us on Google: {GoogleReviewUrl}{Environment.NewLine}" +
+            $"Follow us on social media:{Environment.NewLine}" +
+            $"- Instagram: {InstagramUrl}{Environment.NewLine}" +
+            $"- Facebook: {FacebookUrl}{Environment.NewLine}" +
+            $"- LinkedIn: {LinkedInUrl}{Environment.NewLine}{Environment.NewLine}" +
             $"This is an automated notification. Do not reply to this email.";
 
         var htmlBody = $@"<!DOCTYPE html>
@@ -383,16 +443,56 @@ public static class NotificationHelper
     </td>
   </tr>
 
-  <!-- Button -->
+  <!-- Rate us on Google card -->
   <tr>
-    <td align=""center"" style=""padding:0 24px 32px;"">
-      <a href=""{supportHref}"" style=""display:inline-block;background:#3b2a8f;color:#ffffff;font-size:16px;font-weight:bold;text-decoration:none;padding:14px 36px;border-radius:30px;"">Contact support</a>
+    <td style=""padding:4px 24px 20px;"">
+      <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" bgcolor=""#f9f8fe"" style=""background:#f9f8fe;border:1px solid #e4dff8;border-radius:16px;"">
+        <tr>
+          <td style=""padding:16px 20px 6px;vertical-align:middle;"">{starsHtml}</td>
+          <td align=""right"" style=""padding:10px 18px 2px;vertical-align:middle;"">{planeHtml}</td>
+        </tr>
+        <tr>
+          <td colspan=""2"" style=""padding:0 20px 18px;"">
+            <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"">
+              <tr>
+                <td style=""vertical-align:middle;padding-right:12px;"">
+                  <p style=""margin:0 0 3px;font-size:17px;font-weight:bold;line-height:1.25;color:#1d1840;"">How was your experience?</p>
+                  <p style=""margin:0;font-size:13px;line-height:1.4;color:#5d5878;"">Your feedback helps us improve.</p>
+                </td>
+                <td align=""right"" style=""vertical-align:middle;white-space:nowrap;"">
+                  <a href=""{GoogleReviewUrl}"" target=""_blank"" rel=""noopener noreferrer"" style=""display:inline-block;background:#4b2ec8;background-image:linear-gradient(135deg,#4d32cc,#6438dc);border-radius:999px;padding:9px 16px;text-decoration:none;color:#ffffff;"">
+                    <table role=""presentation"" cellpadding=""0"" cellspacing=""0"">
+                      <tr>
+                        {googleIconHtml}
+                        <td style=""vertical-align:middle;font-size:14px;font-weight:bold;color:#ffffff;white-space:nowrap;"">Rate us on Google &#8599;</td>
+                      </tr>
+                    </table>
+                  </a>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+
+  <!-- Social Media -->
+  <tr>
+    <td align=""center"" style=""padding:2px 24px 26px;"">
+      <table role=""presentation"" cellpadding=""0"" cellspacing=""0"">
+        <tr>
+          <td style=""vertical-align:middle;font-size:15px;font-weight:bold;color:#1d1840;"">Follow us on social media</td>
+          <td style=""vertical-align:middle;padding:0 14px;font-size:20px;line-height:1;color:#8b5cf6;"">|</td>
+          {socialIconsHtml}
+        </tr>
+      </table>
     </td>
   </tr>
 
   <!-- Footer -->
   <tr>
-    <td align=""center"" bgcolor=""#1d1840"" style=""background:#1d1840;padding:24px;font-size:13px;color:#ffffff;"">
+    <td align=""center"" bgcolor=""#1d1840"" style=""background:#1d1840;padding:22px 24px;font-size:13px;color:#ffffff;"">
       This is an automated notification. Do not reply to this email.
     </td>
   </tr>
@@ -408,6 +508,11 @@ public static class NotificationHelper
         var previewHtml = logoSrc == FallbackRemoteLogoUrl
             ? htmlBody
             : htmlBody.Replace($"src=\"{logoSrc}\"", $"src=\"{FallbackRemoteLogoUrl}\"", StringComparison.Ordinal);
+
+        foreach (var (cidRef, dataUri) in previewReplacements)
+        {
+            previewHtml = previewHtml.Replace($"src=\"{cidRef}\"", $"src=\"{dataUri}\"", StringComparison.Ordinal);
+        }
 
         return (bodyBuilder.ToMessageBody(), previewHtml);
     }
