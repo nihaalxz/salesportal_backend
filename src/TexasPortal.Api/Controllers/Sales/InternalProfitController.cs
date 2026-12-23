@@ -33,8 +33,8 @@ public sealed class InternalProfitController : ControllerBase
         var normType = (bookingType ?? string.Empty).Trim().ToLowerInvariant();
         if (normType is "visa" or "visas" or "visa_application")
         {
-            // Keep govt fees reconciled/verified on supplier payment approval; Operator Work Complete is triggered manually.
-            await _operationsWriteService.ReconcileVisaFeesOnlyAsync(bookingIdOrRef, ct);
+            // Reconcile govt fees and automatically transition Under Review / Processing -> Operator Work Complete.
+            await _operationsWriteService.TryAutoCompleteOperatorVisaWorkAsync(bookingIdOrRef, ct);
         }
 
         var record = await _profitService.FinalizeOrUpdateProfitAsync(bookingType, bookingIdOrRef, ct);

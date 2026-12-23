@@ -29,7 +29,7 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
         _serviceProvider = serviceProvider;
         _logger = logger;
 
-        var intervalMinutes = config.GetValue<int?>("GovtFeeSyncWorker:IntervalMinutes") ?? 10;
+        var intervalMinutes = config.GetValue<int?>("GovtFeeSyncWorker:IntervalMinutes") ?? 2;
         _checkInterval = TimeSpan.FromMinutes(Math.Max(1, intervalMinutes));
     }
 
@@ -182,12 +182,51 @@ public sealed class GovtFeeSyncBackgroundService : BackgroundService
                     await reconciliationService.ReconcileVisaFeesAsync(bookingId, localReconciledItems, ct);
                 }
 
+                if (writeService != null)
+                {
+                    await writeService.TryAutoCompleteOperatorVisaWorkAsync(bookingId.ToString(), ct);
+                }
+
                 _logger.LogInformation("GovtFeeSync: Reconciled Visa booking #{BookingId} ({Count} unlinked fees processed).", bookingId, group.Count());
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "GovtFeeSync: Failed to reconcile Visa booking #{BookingId}", bookingId);
             }
+            }
+        }
+
+        if (writeService != null)
+        {
+            // Self-heal any open Under Review / Processing visa whose supplier payment was approved directly in Accounts
+            // or whose immediate profit/refresh webhook was missed or timed out.
+            var minRolloutCutoffUtc = new DateTime(2026, 12, 5, 11, 40, 0, DateTimeKind.Utc);
+            var rollingCutoffUtc = DateTime.UtcNow.AddDays(-14);
+            var recoveryCutoffUtc = rollingCutoffUtc > minRolloutCutoffUtc ? rollingCutoffUtc : minRolloutCutoffUtc;
+
+            var candidateVisaIds = await db.SalesVisaApplications
+                .AsNoTracking()
+                .Where(v => !v.OperationClosed &&
+                            v.UpdatedAt >= recoveryCutoffUtc &&
+                            (v.ProcessingStatus.ToLower() == "under review" ||
+                             v.ProcessingStatus.ToLower() == "under_review" ||
+                             v.ProcessingStatus.ToLower() == "processing"))
+                .OrderByDescending(v => v.UpdatedAt)
+                .Select(v => v.Id)
+                .Take(100)
+                .ToListAsync(ct);
+
+            foreach (var visaId in candidateVisaIds)
+            {
+                if (reconciledBookingIds.Contains(visaId)) continue;
+                try
+                {
+                    await writeService.TryAutoCompleteOperatorVisaWorkAsync(visaId.ToString(), ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "GovtFeeSync: Failed auto-complete recovery for Visa booking #{BookingId}", visaId);
+                }
             }
         }
     }

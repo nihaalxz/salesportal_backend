@@ -2272,6 +2272,8 @@ public sealed class InternalOperationsController : ControllerBase
                 }
                 visaApp.UpdatedAt = DateTime.UtcNow;
                 await _db.SaveChangesAsync(ct);
+
+                await _writeService.TryAutoCompleteOperatorVisaWorkAsync(request.EntityId.ToString(), ct);
             }
         }
         else if (serviceType.Contains("vfs"))
