@@ -73,6 +73,15 @@ public record MarkVisaGovtPortalProcessingResult(
     string? Message = null
 );
 
+public record MarkVisaPrintedResult(
+    bool Success,
+    int StatusCode,
+    long VisaId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    string? Message = null
+);
+
 public record UpdateVisaPayableAmountResult(
     bool Found,
     long Id,
@@ -124,6 +133,7 @@ public interface IOperationsWriteService
     Task<bool> ReconcileVisaFeesOnlyAsync(string bookingIdOrRef, CancellationToken ct = default);
     Task<bool> TryAutoCompleteOperatorVisaWorkAsync(string bookingIdOrRef, CancellationToken ct = default);
     Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
+    Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<UpdateVisaPayableAmountResult> UpdateVisaPayableAmountAsync(long id, decimal newPayable, CancellationToken ct = default);
 }
@@ -1727,6 +1737,62 @@ END CATCH;
             booking.DocumentNumber,
             booking.ProcessingStatus,
             "Visa marked as Govt Portal Processing."
+        );
+    }
+
+    public async Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null)
+        {
+            return new MarkVisaPrintedResult(false, 404, id, null, "", "Visa application not found.");
+        }
+
+        if (booking.OperationClosed)
+        {
+            return new MarkVisaPrintedResult(false, 400, id, booking.DocumentNumber, booking.ProcessingStatus ?? "", "Cannot update an operationally closed visa application.");
+        }
+
+        var currentStatus = (booking.ProcessingStatus ?? string.Empty).Trim();
+        var normStatus = currentStatus.ToLowerInvariant().Replace("_", " ");
+
+        if (normStatus == "printed")
+        {
+            return new MarkVisaPrintedResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Printed", "Visa is already in Printed status.");
+        }
+
+        if (normStatus is not ("approved" or "operator work complete" or "govt portal processing"))
+        {
+            return new MarkVisaPrintedResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be marked Printed after Approved, Operator Work Complete, or Govt Portal Processing (current: {booking.ProcessingStatus}).");
+        }
+
+        booking.ProcessingStatus = "Printed";
+        if (!string.IsNullOrWhiteSpace(note))
+        {
+            booking.ApprovalNote = note.Trim();
+        }
+        booking.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+            _db, booking.UserId, "visa_application", id, "printed", booking.PayableAmount,
+            $"{booking.VisaPackName}", ct, booking.DocumentNumber);
+
+        return new MarkVisaPrintedResult(
+            true,
+            200,
+            booking.Id,
+            booking.DocumentNumber,
+            booking.ProcessingStatus,
+            "Visa marked as Printed."
         );
     }
 

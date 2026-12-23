@@ -2,7 +2,7 @@
 
 This document provides verified evidence of the complete SvelteKit-to-Database read path execution, compiled dynamically during integration testing against the SQL Server database.
 
-**Generated**: 2026-11-25 10:46:15 UTC
+**Generated**: 2026-12-22 07:34:19 UTC
 
 ## Database Diagnostic State
 
@@ -151,10 +151,10 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
     },
     {
       "id": 1,
-      "firstName": "Muhammed",
-      "lastName": "Kt",
-      "email": "zakirhussain@gmail.com",
-      "mobileNo": "\u002B91 7034183646",
+      "firstName": "Abdul",
+      "lastName": "milan",
+      "email": "abdulu@gmail.com",
+      "mobileNo": "\u002B97374125893",
       "nationality": "Bahraini",
       "type": "agent",
       "status": "active",
@@ -238,17 +238,17 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
 {
   "address": "N/A",
   "id": 1,
-  "firstName": "Muhammed",
-  "lastName": "Kt",
-  "email": "zakirhussain@gmail.com",
-  "mobileNo": "\u002B91 7034183646",
+  "firstName": "Abdul",
+  "lastName": "milan",
+  "email": "abdulu@gmail.com",
+  "mobileNo": "\u002B97374125893",
   "nationality": "Bahraini",
   "type": "agent",
   "status": "active",
   "wallet": 164.000,
   "salesmanId": null,
   "salesmanName": null,
-  "createdAt": "2026-11-25T10:46:17.6999465Z"
+  "createdAt": "2026-12-22T07:34:20.8208792Z"
 }
 ```
 
@@ -265,7 +265,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
   "title": "Not Found",
   "status": 404,
-  "traceId": "00-c98afdbc52ddcf4f19eabaf95616c408-eef9d6bcd0b6f099-00"
+  "traceId": "00-d45e823d28153fc121b4ce43663fa35f-5851ad331d9a9b12-00"
 }
 ```
 
@@ -289,7 +289,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -250.750,
       "paymentMethod": "cash",
-      "createdAt": "2026-11-20T10:46:15.1167701"
+      "createdAt": "2026-12-17T07:34:19.9241952"
     },
     {
       "id": 2,
@@ -300,7 +300,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 100.000,
       "balance": 100.000,
       "paymentMethod": null,
-      "createdAt": "2026-11-21T10:46:15.1457968"
+      "createdAt": "2026-12-18T07:34:19.9242663"
     },
     {
       "id": 1,
@@ -311,7 +311,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -100.000,
       "paymentMethod": "cash",
-      "createdAt": "2026-11-24T10:46:15.241863"
+      "createdAt": "2026-12-21T07:34:19.9243607"
     }
   ],
   "page": 1,
@@ -343,7 +343,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -480.000,
       "paymentMethod": null,
-      "createdAt": "2026-11-22T10:46:15.1459527"
+      "createdAt": "2026-12-19T07:34:19.9242727"
     },
     {
       "id": 2,
@@ -354,7 +354,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -480.000,
       "paymentMethod": "bank",
-      "createdAt": "2026-11-24T10:46:15.3397282"
+      "createdAt": "2026-12-21T07:34:19.9247887"
     }
   ],
   "page": 1,
@@ -386,7 +386,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -250.750,
       "paymentMethod": "cash",
-      "createdAt": "2026-11-20T10:46:15.1167701"
+      "createdAt": "2026-12-17T07:34:19.9241952"
     },
     {
       "id": 2,
@@ -397,7 +397,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 100.000,
       "balance": 100.000,
       "paymentMethod": null,
-      "createdAt": "2026-11-21T10:46:15.1457968"
+      "createdAt": "2026-12-18T07:34:19.9242663"
     },
     {
       "id": 1,
@@ -408,7 +408,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -100.000,
       "paymentMethod": "cash",
-      "createdAt": "2026-11-24T10:46:15.241863"
+      "createdAt": "2026-12-21T07:34:19.9243607"
     }
   ],
   "page": 1,

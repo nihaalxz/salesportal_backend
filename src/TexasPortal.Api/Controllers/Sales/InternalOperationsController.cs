@@ -1031,7 +1031,7 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normProcStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normProcStatus is "operator work complete" or "approved" or "rejected" or "completed" or "deal cancelled")
+        if (normProcStatus is "operator work complete" or "approved" or "printed" or "rejected" or "completed" or "deal cancelled")
         {
             return BadRequest(new { message = "Operator processing and initial fee entry are locked at the current status. Subsequent payments are handled in Accounts Portal." });
         }
@@ -1299,9 +1299,9 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "approved")
+        if (normStatus is not ("approved" or "printed"))
         {
-            return BadRequest(new { message = $"Visa document upload is only enabled when status is Approved (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa document upload is only enabled when status is Approved or Printed (current: {booking.ProcessingStatus})." });
         }
 
         var path = await SaveFileAsync(docFile, "visa_documents", ct);
@@ -1321,6 +1321,19 @@ public sealed class InternalOperationsController : ControllerBase
     public async Task<IActionResult> MarkVisaGovtPortalProcessing(long id, [FromBody] MarkVisaGovtPortalProcessingInternalRequest? request, CancellationToken ct)
     {
         var result = await _writeService.MarkVisaGovtPortalProcessingAsync(id, request?.ProcessedBy ?? 0, ct);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode > 0 ? result.StatusCode : 400, new { message = result.Message });
+        }
+
+        return Ok(result);
+    }
+
+    [HttpPost("sales-visa/applications/{id:long}/printed")]
+    public async Task<IActionResult> MarkVisaPrinted(long id, [FromBody] MarkVisaPrintedInternalRequest? request, CancellationToken ct)
+    {
+        var note = !string.IsNullOrWhiteSpace(request?.DescNote) ? request.DescNote : request?.Desc_Note;
+        var result = await _writeService.MarkVisaPrintedAsync(id, note, request?.ProcessedBy ?? 0, ct);
         if (!result.Success)
         {
             return StatusCode(result.StatusCode > 0 ? result.StatusCode : 400, new { message = result.Message });

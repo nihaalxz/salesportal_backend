@@ -17,3 +17,8 @@ publish/
 ## OS generated
 .DS_Store
 Thumbs.db
+
+## Local runtime uploads and caches
+src/TexasPortal.Api/wwwroot/uploads/
+.nuget/
+.tmp/

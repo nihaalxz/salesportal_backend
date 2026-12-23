@@ -13,6 +13,10 @@ public class SalesPortalDbContext : DbContext, ISalesPortalDbContext
     {
     }
 
+    protected SalesPortalDbContext(DbContextOptions options) : base(options)
+    {
+    }
+
     public DbSet<User> UsersDbSet { get; set; } = null!;
     public DbSet<Head> HeadsDbSet { get; set; } = null!;
     public DbSet<HeadLedger> HeadLedgersDbSet { get; set; } = null!;

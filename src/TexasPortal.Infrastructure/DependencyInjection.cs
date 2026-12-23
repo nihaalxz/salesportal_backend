@@ -5,6 +5,7 @@ using TexasPortal.Application.Common.Interfaces;
 using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales;
 using TexasPortal.Application.Sales.Queries;
+using TexasPortal.Application.Sales.Visas;
 using TexasPortal.Application.Sales.Bookings.OtherServices.CreateOtherServiceBooking;
 using TexasPortal.Application.Sales.Bookings.Hotels.CreateHotelBooking;
 using TexasPortal.Application.Sales.Bookings.Flights.CreateFlightBooking;
@@ -51,6 +52,25 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<SalesPortalDbContext>>().CreateDbContext());
 
         services.AddScoped<ISalesPortalDbContext>(provider => provider.GetRequiredService<SalesPortalDbContext>());
+
+        services.AddSingleton<StrictReadOnlySqlInterceptor>();
+        var visaReadOnlyConnection = ResolveVisaSelfServiceReadOnlyConnectionString(configuration);
+        services.AddDbContext<SalesVisaReadOnlyDbContext>((provider, options) =>
+        {
+            options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+            options.AddInterceptors(provider.GetRequiredService<StrictReadOnlySqlInterceptor>());
+            options.UseSqlServer(visaReadOnlyConnection, sqlOptions =>
+            {
+                sqlOptions.EnableRetryOnFailure(
+                    maxRetryCount: 5,
+                    maxRetryDelay: System.TimeSpan.FromSeconds(30),
+                    errorNumbersToAdd: null);
+            });
+            options.ConfigureWarnings(warnings =>
+                warnings.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
+        });
+        services.AddScoped<ISalesVisaReadOnlyDbContext>(provider => provider.GetRequiredService<SalesVisaReadOnlyDbContext>());
+
         services.AddScoped<ISalesPortalDbContextFactory, SalesPortalDbContextFactoryWrapper>();
         services.AddScoped<ITransactionalExecutor, TransactionalExecutor>();
         
@@ -63,6 +83,30 @@ public static class DependencyInjection
         services.AddScoped<TexasPortal.Application.Sales.Services.ISupplierCostReconciliationService, TexasPortal.Application.Sales.Services.SupplierCostReconciliationService>();
         services.AddScoped<TexasPortal.Application.Sales.Profit.ISalesmanProfitService, TexasPortal.Application.Sales.Profit.SalesmanProfitService>();
         services.AddScoped<IOperationalAssignmentClient, OperationalAssignmentClient>();
+        services.AddHttpClient(OperationalVisaStatusClient.HttpClientName);
+        services.AddScoped<IOperationalVisaStatusClient, OperationalVisaStatusClient>();
+        services.AddScoped<IVisaSelfServiceService, VisaSelfServiceService>();
+
+        var maxAssistantConcurrent = int.TryParse(configuration["VisaAssistant:MaxConcurrentRequests"], out var parsedMaxConc)
+            ? parsedMaxConc
+            : 1;
+        services.AddSingleton(new VisaAssistantConcurrencyGate(maxAssistantConcurrent));
+        services.AddScoped<IOperationalVisaAssistantClient, OperationalVisaAssistantClient>();
+        services.AddScoped<IVisaAssistantToolDispatcher, VisaAssistantToolDispatcher>();
+        services.AddScoped<IVisaAssistantService, VisaAssistantService>();
+
+        var liveSettings = new LiveVisaCheckerSettings(
+            Enabled: bool.TryParse(configuration["LiveVisaChecker:Enabled"], out var liveEnabled) && liveEnabled,
+            AutomatedSubmissionEnabled: bool.TryParse(configuration["LiveVisaChecker:AutomatedSubmissionEnabled"], out var autoSub) && autoSub,
+            TimeoutSeconds: int.TryParse(configuration["LiveVisaChecker:TimeoutSeconds"], out var liveTimeout) ? liveTimeout : 60,
+            MaxConcurrentChecks: int.TryParse(configuration["LiveVisaChecker:MaxConcurrentChecks"], out var liveConc) ? liveConc : 1,
+            PersistResults: false,
+            OfficialEnquiryUrl: configuration["LiveVisaChecker:OfficialEnquiryUrl"] ?? "https://www.evisa.gov.bh/VISA/visaInput?nav=E01&E01=e");
+        services.AddSingleton(liveSettings);
+        services.AddSingleton(new BahrainLiveVisaConcurrencyGate(liveSettings.MaxConcurrentChecks));
+        services.AddHttpClient(VisaCheckerHttpClient.HttpClientName);
+        services.AddScoped<IVisaCheckerHttpClient, VisaCheckerHttpClient>();
+        services.AddScoped<IBahrainLiveVisaService, BahrainLiveVisaService>();
         services.AddScoped<ISalesReadService, SalesReadService>();
         services.AddScoped<IOperationsReadService, OperationsReadService>();
         services.AddScoped<IOperationsWriteService, OperationsWriteService>();
@@ -146,6 +190,38 @@ public static class DependencyInjection
         services.AddScoped<TexasPortal.Application.Sales.Ocr.IPassportOcrService, TexasPortal.Infrastructure.Services.Ocr.RoutingPassportOcrService>();
 
         return services;
+    }
+
+    public static string ResolveVisaSelfServiceReadOnlyConnectionString(IConfiguration configuration)
+    {
+        var strictMode = bool.TryParse(configuration["VisaSelfService:ReadOnlyDatabase:StrictReadOnlyMode"], out var parsed) && parsed;
+        var readOnlyConn = configuration.GetConnectionString("VisaSelfServiceReadOnlyConnection");
+        if (string.IsNullOrWhiteSpace(readOnlyConn))
+        {
+            readOnlyConn = configuration["VisaSelfService:ReadOnlyDatabase:ConnectionString"];
+        }
+
+        var writableConn = configuration.GetConnectionString("DefaultConnection")
+            ?? "Server=db67449.public.databaseasp.net; Database=db67449; User Id=db67449; Password=n#7YD2o%5?Qy; Encrypt=True; TrustServerCertificate=True; MultipleActiveResultSets=True;";
+
+        if (strictMode)
+        {
+            if (string.IsNullOrWhiteSpace(readOnlyConn))
+            {
+                throw new System.InvalidOperationException(
+                    "VisaSelfService:ReadOnlyDatabase:StrictReadOnlyMode is enabled, but no dedicated read-only connection string (ConnectionStrings:VisaSelfServiceReadOnlyConnection) is configured. Refusing to fall back to writable DefaultConnection.");
+            }
+
+            if (string.Equals(readOnlyConn.Trim(), writableConn.Trim(), System.StringComparison.OrdinalIgnoreCase))
+            {
+                throw new System.InvalidOperationException(
+                    "VisaSelfService:ReadOnlyDatabase:StrictReadOnlyMode is enabled, and VisaSelfServiceReadOnlyConnection matches writable DefaultConnection.");
+            }
+
+            return readOnlyConn;
+        }
+
+        return string.IsNullOrWhiteSpace(readOnlyConn) ? writableConn : readOnlyConn;
     }
 }
 
