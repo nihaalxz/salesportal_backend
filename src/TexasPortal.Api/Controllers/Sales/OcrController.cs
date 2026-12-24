@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using TexasPortal.Application.Sales.Ocr;
+using TexasPortal.Infrastructure.Services.Ocr;
 
 namespace TexasPortal.Api.Controllers.Sales;
 
@@ -50,6 +51,10 @@ public sealed class OcrController : ControllerBase
         {
             var result = await _ocrService.ExtractPassportAsync(bytes, file.FileName, file.ContentType, ct);
             return Ok(result);
+        }
+        catch (PassportOcrTransientException ex)
+        {
+            return Problem(detail: ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: "Passport Scanner Busy");
         }
         catch (InvalidOperationException ex)
         {

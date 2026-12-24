@@ -305,11 +305,121 @@ public sealed class GeminiPassportOcrTests
         Assert.Contains("not configured", status.Error!, StringComparison.OrdinalIgnoreCase);
 
         var withKeyConfig = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["PassportOcr:Gemini:ApiKey"] = "test-key" })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PassportOcr:Gemini:ApiKey"] = "test-key",
+                ["PassportOcr:Gemini:RetryDelayMs"] = "0"
+            })
             .Build();
         var svc = new GeminiPassportOcrService(new StubHttpClientFactory(handler), withKeyConfig, NullLogger<GeminiPassportOcrService>.Instance);
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             svc.ExtractPassportAsync(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, "pass.png", "image/png"));
         Assert.Contains("rate limit", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GeminiPassportOcrService_FallsBackToSecondaryModelOn503_AndRespectsThinkingConfigPerFamily()
+    {
+        var visualJson = JsonSerializer.Serialize(new
+        {
+            candidates = new[]
+            {
+                new
+                {
+                    content = new
+                    {
+                        parts = new[]
+                        {
+                            new
+                            {
+                                text = JsonSerializer.Serialize(new
+                                {
+                                    isPassport = true,
+                                    firstName = "Amina",
+                                    lastName = "Saleh",
+                                    passportNumber = "B1122334",
+                                    dateOfBirth = "1994-07-08",
+                                    expiryDate = "2031-09-12",
+                                    nationalityCode = "BHR",
+                                    gender = "F",
+                                    mrzLine1 = "",
+                                    mrzLine2 = ""
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("gemini-3.5-flash-lite", StringComparison.OrdinalIgnoreCase) ||
+                url.Contains("gemini-3.1-flash-lite", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"This model is currently experiencing high demand.\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(visualJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PassportOcr:Gemini:ApiKey"] = "test-key",
+                ["PassportOcr:Gemini:Model"] = "gemini-3.5-flash-lite",
+                ["PassportOcr:Gemini:FallbackModels:0"] = "gemini-3.1-flash-lite",
+                ["PassportOcr:Gemini:FallbackModels:1"] = "gemini-2.5-flash-lite",
+                ["PassportOcr:Gemini:RetryDelayMs"] = "0"
+            })
+            .Build();
+
+        var svc = new GeminiPassportOcrService(new StubHttpClientFactory(handler), config, NullLogger<GeminiPassportOcrService>.Instance);
+        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x01 };
+        var res = await svc.ExtractPassportAsync(jpegBytes, "pass.jpg", "image/jpeg");
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Contains("thinkingLevel", handler.Requests[0].Body!);
+        Assert.DoesNotContain("thinkingLevel", handler.Requests[2].Body!);
+        Assert.Contains("thinkingBudget", handler.Requests[2].Body!);
+        Assert.Equal("B1122334", res.PassportNumber);
+        Assert.Equal("gemini-2.5-flash-lite+visual", res.EngineUsed);
+    }
+
+    [Fact]
+    public async Task GeminiPassportOcrService_ThrowsTransientExceptionWhenAllModelsReturn503()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            {
+                Content = new StringContent("{\"error\":{\"message\":\"Model overloaded\"}}", Encoding.UTF8, "application/json")
+            });
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PassportOcr:Gemini:ApiKey"] = "test-key",
+                ["PassportOcr:Gemini:Model"] = "gemini-3.5-flash-lite",
+                ["PassportOcr:Gemini:FallbackModels:0"] = "gemini-3.1-flash-lite",
+                ["PassportOcr:Gemini:RetryDelayMs"] = "0"
+            })
+            .Build();
+
+        var svc = new GeminiPassportOcrService(new StubHttpClientFactory(handler), config, NullLogger<GeminiPassportOcrService>.Instance);
+        var jpegBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x01 };
+
+        var ex = await Assert.ThrowsAsync<PassportOcrTransientException>(() =>
+            svc.ExtractPassportAsync(jpegBytes, "pass.jpg", "image/jpeg"));
+
+        Assert.Equal(3, handler.Requests.Count); // primary + fallback + final primary retry
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.UpstreamStatusCode);
+        Assert.Contains("temporarily busy", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

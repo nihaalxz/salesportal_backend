@@ -19,14 +19,35 @@ using TexasPortal.Contracts.Sales.Ocr;
 namespace TexasPortal.Infrastructure.Services.Ocr;
 
 /// <summary>
+/// Exception thrown when upstream OCR providers are temporarily overloaded or rate-limited.
+/// Inherits from <see cref="InvalidOperationException"/> so existing callers remain compatible.
+/// </summary>
+public sealed class PassportOcrTransientException : InvalidOperationException
+{
+    public HttpStatusCode? UpstreamStatusCode { get; }
+
+    public PassportOcrTransientException(string message, HttpStatusCode? upstreamStatusCode = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        UpstreamStatusCode = upstreamStatusCode;
+    }
+}
+
+/// <summary>
 /// Extracts structured passport fields and verbatim ICAO MRZ lines using Google Gemini Vision
-/// (gemini-3.5-flash-lite by default), then verifies check digits & validity deterministically in C#.
+/// (with automatic transient retry and multi-model fallback), then verifies check digits &amp; validity deterministically in C#.
 /// Never logs API keys, raw passport images, passport numbers, or dates of birth.
 /// </summary>
 public sealed class GeminiPassportOcrService : IPassportOcrService
 {
     public const string HttpClientName = "GeminiPassportOcrClient";
     private const int MaxBytes = 15 * 1024 * 1024;
+    private static readonly string[] DefaultFallbackModels =
+    {
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview"
+    };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IHttpClientFactory _httpClientFactory;
@@ -60,6 +81,52 @@ public sealed class GeminiPassportOcrService : IPassportOcrService
         int.TryParse(_config["PassportOcr:Gemini:TimeoutSeconds"], out var sec) && sec > 0
             ? Math.Clamp(sec, 10, 120)
             : 45;
+
+    private int RetryDelayMs =>
+        int.TryParse(_config["PassportOcr:Gemini:RetryDelayMs"], out var ms) && ms >= 0
+            ? Math.Clamp(ms, 0, 5000)
+            : 300;
+
+    private IReadOnlyList<string> BuildModelCandidates()
+    {
+        var list = new List<string> { Model };
+        var section = _config.GetSection("PassportOcr:Gemini:FallbackModels");
+        var children = section.GetChildren().ToList();
+
+        if (children.Count > 0)
+        {
+            foreach (var child in children)
+            {
+                AddModelIfMissing(list, child.Value);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(section.Value))
+        {
+            foreach (var part in section.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                AddModelIfMissing(list, part);
+            }
+        }
+        else if (!(bool.TryParse(_config["PassportOcr:Gemini:DisableDefaultFallbacks"], out var disabled) && disabled))
+        {
+            foreach (var fallback in DefaultFallbackModels)
+            {
+                AddModelIfMissing(list, fallback);
+            }
+        }
+
+        return list;
+    }
+
+    private static void AddModelIfMissing(List<string> list, string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return;
+        var clean = candidate.Trim();
+        if (!list.Any(m => m.Equals(clean, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(clean);
+        }
+    }
 
     private string? ResolveApiKey()
     {
@@ -141,55 +208,126 @@ public sealed class GeminiPassportOcrService : IPassportOcrService
             throw new InvalidOperationException("Gemini OCR API key is not configured.");
 
         var mimeType = ResolveMimeType(fileBytes, fileName, contentType);
-        var endpoint = $"{BaseUrl}/models/{Model}:generateContent";
-
-        var payload = BuildGeminiRequestPayload(fileBytes, mimeType, ThinkingLevel);
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
-
+        var models = BuildModelCandidates();
         var client = _httpClientFactory.CreateClient(HttpClientName);
-        using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
-        {
-            Content = JsonContent.Create(payload, options: JsonOptions)
-        };
-        req.Headers.Add("x-goog-api-key", apiKey);
 
-        HttpResponseMessage resp;
-        string rawBody;
-        try
+        var attempts = new List<string>(models.Count + 1);
+        attempts.AddRange(models);
+        if (models.Count > 0)
         {
-            resp = await client.SendAsync(req, timeoutCts.Token);
-            rawBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("Gemini passport OCR timed out after {TimeoutSeconds}s for file extension {Extension}",
-                TimeoutSeconds, Path.GetExtension(fileName ?? string.Empty));
-            throw new InvalidOperationException($"Passport OCR timed out after {TimeoutSeconds}s.");
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogWarning(ex, "Gemini passport OCR network error");
-            throw new InvalidOperationException($"Unable to reach Gemini Vision API: {ex.Message}");
+            // One final retry of the primary model in case all pools suffered a brief spike.
+            attempts.Add(models[0]);
         }
 
-        using (resp)
+        string? succeededModel = null;
+        string rawBody = string.Empty;
+        HttpStatusCode? lastStatus = null;
+        string? lastUpstreamMsg = null;
+        var sawRateLimit = false;
+        var sawServiceUnavailable = false;
+        var sawTimeoutOrNetwork = false;
+
+        for (var i = 0; i < attempts.Count; i++)
         {
-            if (!resp.IsSuccessStatusCode)
+            if (i > 0 && RetryDelayMs > 0)
             {
-                var upstreamMsg = ExtractGoogleErrorMessage(rawBody);
-                _logger.LogWarning("Gemini passport OCR returned HTTP {StatusCode}: {Message}",
-                    (int)resp.StatusCode, upstreamMsg);
+                var delayMs = i == attempts.Count - 1
+                    ? Math.Min(RetryDelayMs * 2, 1500)
+                    : RetryDelayMs;
+                await Task.Delay(delayMs, ct);
+            }
 
-                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
-                    throw new InvalidOperationException("Gemini OCR rate limit reached. Please retry in a few seconds.");
+            var candidateModel = attempts[i];
+            var endpoint = $"{BaseUrl}/models/{candidateModel}:generateContent";
+            var payload = BuildGeminiRequestPayload(fileBytes, mimeType, candidateModel, ThinkingLevel);
+
+            var perAttemptSec = models.Count > 1 ? Math.Min(TimeoutSeconds, 20) : TimeoutSeconds;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(perAttemptSec));
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = JsonContent.Create(payload, options: JsonOptions)
+            };
+            req.Headers.Add("x-goog-api-key", apiKey);
+
+            HttpResponseMessage resp;
+            try
+            {
+                resp = await client.SendAsync(req, timeoutCts.Token);
+                rawBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                sawTimeoutOrNetwork = true;
+                _logger.LogWarning("Gemini passport OCR timed out after {TimeoutSeconds}s on model {Model} for extension {Extension}",
+                    perAttemptSec, candidateModel, Path.GetExtension(fileName ?? string.Empty));
+                continue;
+            }
+            catch (HttpRequestException ex)
+            {
+                sawTimeoutOrNetwork = true;
+                lastUpstreamMsg = ex.Message;
+                _logger.LogWarning(ex, "Gemini passport OCR network error on model {Model}", candidateModel);
+                continue;
+            }
+
+            using (resp)
+            {
+                if (resp.IsSuccessStatusCode)
+                {
+                    succeededModel = candidateModel;
+                    break;
+                }
+
+                lastStatus = resp.StatusCode;
+                lastUpstreamMsg = ExtractGoogleErrorMessage(rawBody);
+                _logger.LogWarning("Gemini passport OCR model {Model} returned HTTP {StatusCode}: {Message}",
+                    candidateModel, (int)resp.StatusCode, lastUpstreamMsg);
 
                 if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    throw new InvalidOperationException($"Gemini OCR authentication failed: {upstreamMsg}");
+                    throw new InvalidOperationException($"Gemini OCR authentication failed: {lastUpstreamMsg}");
 
-                throw new InvalidOperationException($"Passport OCR failed ({(int)resp.StatusCode}): {upstreamMsg}");
+                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    sawRateLimit = true;
+                    continue;
+                }
+
+                if (resp.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout or HttpStatusCode.InternalServerError)
+                {
+                    sawServiceUnavailable = true;
+                    continue;
+                }
+
+                if (resp.StatusCode == HttpStatusCode.NotFound && i < attempts.Count - 1)
+                {
+                    // Fallback model may have been deprecated or renamed; try next candidate.
+                    continue;
+                }
+
+                throw new InvalidOperationException($"Passport OCR failed ({(int)resp.StatusCode}): {lastUpstreamMsg}");
             }
+        }
+
+        if (string.IsNullOrWhiteSpace(succeededModel))
+        {
+            if (sawServiceUnavailable)
+                throw new PassportOcrTransientException(
+                    "Passport scanner service is temporarily busy. Please try again in a few seconds.",
+                    lastStatus ?? HttpStatusCode.ServiceUnavailable);
+
+            if (sawRateLimit)
+                throw new PassportOcrTransientException(
+                    "Gemini OCR rate limit reached. Please retry in a few seconds.",
+                    HttpStatusCode.TooManyRequests);
+
+            if (sawTimeoutOrNetwork)
+                throw new PassportOcrTransientException(
+                    $"Passport OCR could not reach the scanning service{(string.IsNullOrWhiteSpace(lastUpstreamMsg) ? "." : $": {lastUpstreamMsg}")}",
+                    HttpStatusCode.ServiceUnavailable);
+
+            throw new InvalidOperationException($"Passport OCR failed ({(int?)lastStatus ?? 500}): {lastUpstreamMsg}");
         }
 
         var jsonText = ExtractCandidateText(rawBody);
@@ -218,7 +356,7 @@ public sealed class GeminiPassportOcrService : IPassportOcrService
             throw new InvalidOperationException(reason);
         }
 
-        return ReconcileAndValidate(extracted, Model);
+        return ReconcileAndValidate(extracted, succeededModel);
     }
 
     internal static PassportOcrResultDto ReconcileAndValidate(
@@ -361,7 +499,7 @@ public sealed class GeminiPassportOcrService : IPassportOcrService
             EngineUsed: engineUsed);
     }
 
-    private static object BuildGeminiRequestPayload(byte[] fileBytes, string mimeType, string thinkingLevel)
+    private static object BuildGeminiRequestPayload(byte[] fileBytes, string mimeType, string modelName, string thinkingLevel)
     {
         const string prompt = """
 You are a high-precision passport document reader for a travel agency ERP.
@@ -381,6 +519,53 @@ Read the uploaded passport bio-data image or PDF (handle any rotation, skewness,
    - `mrzLine2`: Exact 44-character TD3 MRZ line 2 (using `<` filler characters and check digits verbatim), or empty string if no MRZ is visible.
 Never invent characters you cannot read; return empty string for unreadable fields.
 """;
+
+        var generationConfig = new Dictionary<string, object?>
+        {
+            ["responseMimeType"] = "application/json",
+            ["responseSchema"] = new
+            {
+                type = "OBJECT",
+                properties = new
+                {
+                    isPassport = new { type = "BOOLEAN" },
+                    failureReason = new { type = "STRING" },
+                    firstName = new { type = "STRING" },
+                    lastName = new { type = "STRING" },
+                    passportNumber = new { type = "STRING" },
+                    dateOfBirth = new { type = "STRING" },
+                    expiryDate = new { type = "STRING" },
+                    nationalityCode = new { type = "STRING" },
+                    nationality = new { type = "STRING" },
+                    issuingCountryCode = new { type = "STRING" },
+                    gender = new { type = "STRING" },
+                    mrzLine1 = new { type = "STRING" },
+                    mrzLine2 = new { type = "STRING" }
+                },
+                required = new[]
+                {
+                    "isPassport",
+                    "firstName",
+                    "lastName",
+                    "passportNumber",
+                    "dateOfBirth",
+                    "expiryDate",
+                    "nationalityCode",
+                    "gender",
+                    "mrzLine1",
+                    "mrzLine2"
+                }
+            }
+        };
+
+        if (modelName.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase))
+        {
+            generationConfig["thinkingConfig"] = new { thinkingLevel };
+        }
+        else if (modelName.StartsWith("gemini-2.5", StringComparison.OrdinalIgnoreCase))
+        {
+            generationConfig["thinkingConfig"] = new { thinkingBudget = 0 };
+        }
 
         return new
         {
@@ -403,47 +588,7 @@ Never invent characters you cannot read; return empty string for unreadable fiel
                     }
                 }
             },
-            generationConfig = new
-            {
-                responseMimeType = "application/json",
-                responseSchema = new
-                {
-                    type = "OBJECT",
-                    properties = new
-                    {
-                        isPassport = new { type = "BOOLEAN" },
-                        failureReason = new { type = "STRING" },
-                        firstName = new { type = "STRING" },
-                        lastName = new { type = "STRING" },
-                        passportNumber = new { type = "STRING" },
-                        dateOfBirth = new { type = "STRING" },
-                        expiryDate = new { type = "STRING" },
-                        nationalityCode = new { type = "STRING" },
-                        nationality = new { type = "STRING" },
-                        issuingCountryCode = new { type = "STRING" },
-                        gender = new { type = "STRING" },
-                        mrzLine1 = new { type = "STRING" },
-                        mrzLine2 = new { type = "STRING" }
-                    },
-                    required = new[]
-                    {
-                        "isPassport",
-                        "firstName",
-                        "lastName",
-                        "passportNumber",
-                        "dateOfBirth",
-                        "expiryDate",
-                        "nationalityCode",
-                        "gender",
-                        "mrzLine1",
-                        "mrzLine2"
-                    }
-                },
-                thinkingConfig = new
-                {
-                    thinkingLevel = thinkingLevel
-                }
-            }
+            generationConfig
         };
     }
 
