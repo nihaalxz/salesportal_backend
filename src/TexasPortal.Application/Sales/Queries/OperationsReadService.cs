@@ -1789,6 +1789,144 @@ public sealed class OperationsReadService : IOperationsReadService
         return PagedResponse<VisaApplicationSummaryResponse>.Create(items, totalTask.Result, page, pageSize);
     }
 
+    public async Task<PagedResponse<BahrainPrintPendingApplicantDto>> GetBahrainPrintPendingVisasAsync(
+        int page = 1, int pageSize = 100, string? search = null, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 500);
+
+        List<VisaCountryMasterResponse>? visaCountries = null;
+        try
+        {
+            visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
+        }
+        catch
+        {
+            // Fallback to VisaPackName when country master is offline
+        }
+
+        var bahrainCountryIds = (visaCountries ?? new List<VisaCountryMasterResponse>())
+            .Where(c => (!string.IsNullOrWhiteSpace(c.Name) && c.Name.Contains("bahrain", StringComparison.OrdinalIgnoreCase)) ||
+                        string.Equals(c.Code?.Trim(), "BH", StringComparison.OrdinalIgnoreCase))
+            .Select(c => (int)c.Id)
+            .ToHashSet();
+
+        using var db = _dbContextFactory.CreateDbContext();
+        var appsQuery = db.SalesVisaApplications
+            .AsNoTracking()
+            .Where(x => !x.OperationClosed &&
+                        !x.IsDealClosed &&
+                        x.ProcessingStatus != null &&
+                        x.ProcessingStatus.Trim().ToLower() == "approved" &&
+                        ((bahrainCountryIds.Count > 0 && bahrainCountryIds.Contains(x.CountryId)) ||
+                         (x.VisaPackName != null && x.VisaPackName.ToLower().Contains("bahrain"))));
+
+        var apps = await appsQuery
+            .Select(x => new
+            {
+                x.Id,
+                x.DocumentNumber,
+                HeadName = x.Head != null
+                    ? ((x.Head.FirstName ?? "") + " " + (x.Head.LastName ?? "")).Trim()
+                    : (x.Agent ?? string.Empty),
+                x.ClientType,
+                SalesmanName = x.User.Name,
+                x.VisaPackName,
+                x.ProcessingStatus,
+                x.PaymentStatus,
+                x.CreatedAt,
+                Applicants = x.Applicants
+                    .OrderBy(a => a.Id)
+                    .Select(a => new
+                    {
+                        a.Id,
+                        a.Prefix,
+                        a.FName,
+                        a.LName,
+                        a.PassportNo,
+                        a.Nationality,
+                        a.Dob,
+                        GovtRef = a.VisaAppId ?? a.GovtFeeReference
+                    })
+                    .ToList()
+            })
+            .OrderByDescending(x => x.CreatedAt)
+            .ThenByDescending(x => x.Id)
+            .ToListAsync(ct);
+
+        static string InferGenderFromPrefix(string? prefix)
+        {
+            var p = (prefix ?? string.Empty).Trim().TrimEnd('.').ToLowerInvariant();
+            return p switch
+            {
+                "mr" or "master" or "mstr" => "Male",
+                "mrs" or "ms" or "miss" => "Female",
+                _ => string.Empty
+            };
+        }
+
+        var flat = new List<BahrainPrintPendingApplicantDto>();
+        foreach (var app in apps)
+        {
+            var docNo = string.IsNullOrWhiteSpace(app.DocumentNumber) ? $"#{app.Id}" : app.DocumentNumber.Trim();
+            var head = string.IsNullOrWhiteSpace(app.HeadName)
+                ? (string.Equals(app.ClientType, "agent", StringComparison.OrdinalIgnoreCase) ? "Agent" : "Customer")
+                : app.HeadName.Trim();
+            var createdUtc = app.CreatedAt.HasValue ? DateTime.SpecifyKind(app.CreatedAt.Value, DateTimeKind.Utc) : (DateTime?)null;
+
+            foreach (var a in app.Applicants)
+            {
+                var fullName = string.Join(" ", new[] { a.Prefix, a.FName, a.LName }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s!.Trim()));
+                if (string.IsNullOrWhiteSpace(fullName)) fullName = "Unknown Applicant";
+
+                flat.Add(new BahrainPrintPendingApplicantDto(
+                    VisaApplicationId: app.Id,
+                    ApplicantId: a.Id,
+                    DocumentNumber: docNo,
+                    HeadName: head,
+                    ClientType: app.ClientType ?? "customer",
+                    SalesmanName: app.SalesmanName ?? string.Empty,
+                    VisaPackName: app.VisaPackName,
+                    ProcessingStatus: app.ProcessingStatus ?? "Approved",
+                    PaymentStatus: app.PaymentStatus ?? string.Empty,
+                    Prefix: a.Prefix,
+                    FirstName: a.FName,
+                    LastName: a.LName,
+                    ApplicantFullName: fullName,
+                    Gender: InferGenderFromPrefix(a.Prefix),
+                    PassportNo: a.PassportNo,
+                    Nationality: a.Nationality,
+                    Dob: a.Dob,
+                    GovtFeeReference: a.GovtRef,
+                    CreatedAtUtc: createdUtc));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var tokens = search.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var tok in tokens)
+            {
+                flat = flat.Where(item =>
+                    item.DocumentNumber.Contains(tok, StringComparison.OrdinalIgnoreCase) ||
+                    item.HeadName.Contains(tok, StringComparison.OrdinalIgnoreCase) ||
+                    item.SalesmanName.Contains(tok, StringComparison.OrdinalIgnoreCase) ||
+                    item.ApplicantFullName.Contains(tok, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrWhiteSpace(item.PassportNo) && item.PassportNo.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(item.Nationality) && item.Nationality.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(item.GovtFeeReference) && item.GovtFeeReference.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(item.VisaPackName) && item.VisaPackName.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+        }
+
+        var total = flat.Count;
+        var items = flat.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        return PagedResponse<BahrainPrintPendingApplicantDto>.Create(items, total, page, pageSize);
+    }
+
     public async Task<VisaApplicationDetailResponse?> GetVisaApplicationByIdAsync(
         long id, CancellationToken ct)
     {

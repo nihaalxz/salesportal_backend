@@ -35,6 +35,9 @@ public interface IOperationsReadService
     Task<PagedResponse<VisaApplicationSummaryResponse>> GetVisaApplicationsAsync(
         int page, int pageSize, string? status, string? search, System.DateTime? startDate = null, System.DateTime? endDate = null, bool? isDealClosed = null, bool? handledByOperationsOnly = null, CancellationToken ct = default);
 
+    Task<PagedResponse<BahrainPrintPendingApplicantDto>> GetBahrainPrintPendingVisasAsync(
+        int page = 1, int pageSize = 100, string? search = null, CancellationToken ct = default);
+
     Task<VfsAppointmentDetailResponse?> GetVfsAppointmentByIdAsync(
         long id, CancellationToken ct);
 

@@ -132,3 +132,28 @@ public sealed record UpdateVisaApplicantDetailsRequest(
     string? ContactNo,
     string? EmailId
 );
+
+/// <summary>
+/// Authoritative read-only projection of an Approved Bahrain visa applicant awaiting eVisa payment & printing.
+/// </summary>
+public sealed record BahrainPrintPendingApplicantDto(
+    long VisaApplicationId,
+    long ApplicantId,
+    string DocumentNumber,
+    string HeadName,
+    string ClientType,
+    string SalesmanName,
+    string? VisaPackName,
+    string ProcessingStatus,
+    string PaymentStatus,
+    string? Prefix,
+    string? FirstName,
+    string? LastName,
+    string ApplicantFullName,
+    string? Gender,
+    string? PassportNo,
+    string? Nationality,
+    DateTime? Dob,
+    string? GovtFeeReference,
+    DateTime? CreatedAtUtc
+);

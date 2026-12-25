@@ -68,6 +68,21 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("visas/bahrain-print-pending")]
+    [ProducesResponseType(typeof(PagedResponse<BahrainPrintPendingApplicantDto>), 200)]
+    [ProducesResponseType(401)]
+    public async Task<IActionResult> GetBahrainPrintPendingVisas(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 100,
+        [FromQuery] string? search = null,
+        CancellationToken ct = default)
+    {
+        if (page < 1 || pageSize is < 1 or > 500) return BadRequest("Invalid paging parameters.");
+
+        var result = await _readService.GetBahrainPrintPendingVisasAsync(page, pageSize, search, ct);
+        return Ok(result);
+    }
+
     [HttpGet("visas/{id:long}")]
     [ProducesResponseType(typeof(VisaApplicationDetailResponse), 200)]
     [ProducesResponseType(401), ProducesResponseType(404)]

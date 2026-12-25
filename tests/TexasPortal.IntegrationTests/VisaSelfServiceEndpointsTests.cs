@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using TexasPortal.Contracts.Common;
+using TexasPortal.Contracts.Sales.Bookings;
 using TexasPortal.Contracts.Sales.Visas;
 using TexasPortal.Domain.Entities;
 using TexasPortal.Infrastructure.Persistence;
@@ -308,5 +309,94 @@ public class VisaSelfServiceEndpointsTests : IClassFixture<SalesApiTestFactory>,
         {
             Assert.False(StrictReadOnlySqlInterceptor.ContainsMutatingSql(sql), $"Mutating SQL in live-status endpoint: {sql}");
         }
+    }
+
+    [Fact]
+    public async Task InternalBahrainPrintPendingEndpoint_RequiresOpsKeyAndReturnsOnlyApprovedBahrainApplicants()
+    {
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SalesPortalDbContext>();
+            var approvedVisa = new SalesVisaApplication
+            {
+                DocumentNumber = "TXSVISA-PRT01",
+                UserId = _salesmanAId,
+                CountryId = 1,
+                VisaPackId = 1,
+                VisaPackName = "Bahrain 2 Weeks Visit",
+                ClientType = "customer",
+                ProcessingStatus = "approved",
+                PaymentStatus = "paid",
+                PayableAmount = 50m,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            approvedVisa.Applicants.Add(new SalesVisaApplicant
+            {
+                Prefix = "Mr",
+                FName = "Kashim",
+                LName = "Ansari",
+                ContactNo = "9731234567",
+                EmailId = "kashim.ansari@example.com",
+                PassportNo = "Y6200640",
+                Nationality = "Indian",
+                Dob = new DateTime(1988, 7, 14),
+                PassportCopy = "passport.jpg",
+                VisaAppId = "9542229",
+                PaymentMethod = "cash",
+                PaymentStatus = "paid",
+                GovtFeeStatus = "pending"
+            });
+
+            var printedVisa = new SalesVisaApplication
+            {
+                DocumentNumber = "TXSVISA-PRT02",
+                UserId = _salesmanAId,
+                CountryId = 1,
+                VisaPackId = 1,
+                VisaPackName = "Bahrain 2 Weeks Visit",
+                ClientType = "customer",
+                ProcessingStatus = "Printed",
+                PaymentStatus = "paid",
+                PayableAmount = 50m,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            printedVisa.Applicants.Add(new SalesVisaApplicant
+            {
+                Prefix = "Mr",
+                FName = "Already",
+                LName = "Printed",
+                ContactNo = "9731234568",
+                EmailId = "already.printed@example.com",
+                PassportNo = "P9999999",
+                Nationality = "Indian",
+                Dob = new DateTime(1990, 1, 1),
+                PassportCopy = "passport.jpg",
+                VisaAppId = "9500001",
+                PaymentMethod = "cash",
+                PaymentStatus = "paid",
+                GovtFeeStatus = "pending"
+            });
+
+            db.SalesVisaApplicationsDbSet.AddRange(approvedVisa, printedVisa);
+            await db.SaveChangesAsync();
+        }
+
+        _client.DefaultRequestHeaders.Remove("X-Test-Authenticated");
+        _client.DefaultRequestHeaders.Remove("X-OPS-KEY");
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await _client.GetAsync("/api/internal/operations/visas/bahrain-print-pending")).StatusCode);
+
+        _client.DefaultRequestHeaders.Add("X-OPS-KEY", "tx_ops_secure_888");
+        var res = await _client.GetAsync("/api/internal/operations/visas/bahrain-print-pending?search=Kashim");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var body = await res.Content.ReadFromJsonAsync<PagedResponse<BahrainPrintPendingApplicantDto>>();
+        Assert.NotNull(body);
+        var item = Assert.Single(body!.Items);
+        Assert.Equal("TXSVISA-PRT01", item.DocumentNumber);
+        Assert.Equal("Y6200640", item.PassportNo);
+        Assert.Equal("9542229", item.GovtFeeReference);
     }
 }
