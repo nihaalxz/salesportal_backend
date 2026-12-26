@@ -234,6 +234,30 @@ public class NotificationInfrastructureTests
         Console.WriteLine($"[DASHBOARD CONCURRENCY PERF TEST] Worker process & dispatch batch 100 DashboardChanged messages: {dispatchMs} ms");
     }
 
+    [Fact]
+    public async Task CreateStatusChangedNotificationAsync_PrintedStatus_UsesPrintedMessageInsteadOfRejectedFallback()
+    {
+        using var db = CreateInMemoryDbContext();
+        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+            db,
+            salesmanId: 7,
+            serviceType: "visa_application",
+            serviceId: 123,
+            status: "printed",
+            amount: 13.000m,
+            details: "Bahrain 2 Weeks",
+            ct: CancellationToken.None,
+            documentNumber: "TXSVISA675134");
+
+        var saved = await ((ISalesPortalDbContext)db).Notifications.SingleAsync();
+        using var doc = System.Text.Json.JsonDocument.Parse(saved.Data);
+        var root = doc.RootElement;
+
+        Assert.Equal("visa application Printed", root.GetProperty("title").GetString());
+        Assert.Equal("Your visa application #TXSVISA675134 status has been updated to Printed.", root.GetProperty("message").GetString());
+        Assert.DoesNotContain("rejected", root.GetProperty("message").GetString() ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
     private class TestDispatcher : INotificationDispatcher
     {
         public List<NotificationEnvelope> DispatchedEnvelopes { get; } = new();

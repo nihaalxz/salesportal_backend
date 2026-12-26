@@ -220,7 +220,7 @@ public static class NotificationHelper
     private static string ResolveStatusTone(string? status)
     {
         var s = (status ?? string.Empty).Trim().ToLowerInvariant();
-        if (s is "success" or "approved" or "completed") return "approved";
+        if (s is "success" or "approved" or "completed" or "printed") return "approved";
         if (s is "rejected" or "cancelled" or "deal_cancelled" or "deal cancelled") return "rejected";
         if (s is "document update requested" or "reject pending" or "pending") return "warning";
         return "brand";
@@ -1254,6 +1254,7 @@ public static class NotificationHelper
         var isDealCancelled = statusLower == "deal cancelled";
         var isRejectPending = statusLower == "reject pending";
         var isGovtPortalProcessing = statusLower == "govt portal processing";
+        var isPrinted = statusLower == "printed";
         var action = statusLower == "success" || statusLower == "approved" || statusLower == "completed"
             ? "approved"
             : (statusLower == "document update requested"
@@ -1262,20 +1263,26 @@ public static class NotificationHelper
                     ? "deal cancelled"
                     : (isGovtPortalProcessing
                         ? "govt portal processing"
-                        : (isRejectPending ? "reject pending" : "rejected"))));
+                        : (isPrinted
+                            ? "printed"
+                            : (isRejectPending ? "reject pending" : "rejected")))));
         var serviceLabel = serviceType.Replace("_", " ");
         var title = statusLower == "document update requested"
             ? $"{serviceLabel} Document Update Requested"
             : (isDealCancelled
                 ? $"{serviceLabel} Deal Cancelled"
-                : (isGovtPortalProcessing ? $"{serviceLabel} Govt Portal Processing" : $"{serviceLabel} {action}"));
+                : (isGovtPortalProcessing
+                    ? $"{serviceLabel} Govt Portal Processing"
+                    : (isPrinted ? $"{serviceLabel} Printed" : $"{serviceLabel} {action}")));
         var message = statusLower == "document update requested"
             ? $"Operations team requested a document update for {docDisplay}. Note: {details}"
             : (isDealCancelled
                 ? $"Deal cancelled for {serviceLabel.ToLower()} {docDisplay}. Net recredit: {amount:N3} BHD."
                 : (isGovtPortalProcessing
                     ? $"Your {serviceLabel.ToLower()} {docDisplay} status has been updated to Govt Portal Processing."
-                    : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD)."));
+                    : (isPrinted
+                        ? $"Your {serviceLabel.ToLower()} {docDisplay} status has been updated to Printed."
+                        : $"Your {serviceLabel.ToLower()} {docDisplay} payment request has been {action} by the accountant (Amount: {amount:N3} BHD).")));
 
         var payload = new
         {
