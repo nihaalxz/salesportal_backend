@@ -122,11 +122,13 @@ public sealed class TexasVisaCheckerTests
 
         var printedHtml = """
         <html><body>
+          <nav>Pay for Application | Payment Info</nav>
           <p><strong>Please print your Visa.</strong></p>
           <p>Your application details are:</p>
           <table>
             <tr><td>Visa Number</td><td>3609485</td></tr>
             <tr><td>Application Number</td><td>202612345</td></tr>
+            <tr><td>Payment Date</td><td>26 DEC 2026</td></tr>
           </table>
           <a>Print visa</a>
         </body></html>

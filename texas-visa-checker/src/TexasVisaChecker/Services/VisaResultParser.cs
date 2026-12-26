@@ -194,7 +194,9 @@ public static partial class VisaResultParser
 
         // Bahrain NPRA eVisa final status notice: Visa is paid, issued, and ready to print
         if (visibleLower.Contains("please print your visa") &&
-            !visibleLower.Contains("payment") &&
+            !visibleLower.Contains("this application requires payment") &&
+            !visibleLower.Contains("payment pending") &&
+            !visibleLower.Contains("awaiting payment") &&
             !visibleLower.Contains("rejected") &&
             !visibleLower.Contains("refused") &&
             !visibleLower.Contains("not approved"))
@@ -359,7 +361,8 @@ public static partial class VisaResultParser
         }
 
         bool hasVisaNumberOrValidity = visibleLower.Contains("visa number") || visibleLower.Contains("visa no") || visibleLower.Contains("visa validity");
-        bool hasPrintOrDownload = visibleLower.Contains("print visa") || visibleLower.Contains("print evisa") ||
+        bool hasPrintOrDownload = visibleLower.Contains("please print your visa") ||
+                                  visibleLower.Contains("print visa") || visibleLower.Contains("print evisa") ||
                                   visibleLower.Contains("download visa") || visibleLower.Contains("evisa certificate");
         return hasVisaNumberOrValidity && hasPrintOrDownload;
     }
