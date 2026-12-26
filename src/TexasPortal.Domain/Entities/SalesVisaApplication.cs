@@ -32,6 +32,9 @@ public class SalesVisaApplication : IUserOwned
     public bool IsInhouse { get; set; } = true;
     public bool IsDealClosed { get; set; } = false;
     public bool OperationClosed { get; set; } = false;
+    public bool SharedToCustomer { get; set; } = false;
+    public DateTime? SharedToCustomerAtUtc { get; set; }
+    public long? SharedToCustomerByUserId { get; set; }
     public long? SupplierId { get; set; }
     public string? SupplierName { get; set; }
     public decimal RejectionFee { get; set; }

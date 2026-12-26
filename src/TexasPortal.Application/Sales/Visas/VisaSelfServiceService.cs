@@ -553,6 +553,14 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 ? string.Join(", ", applicantWithPassportsList)
                 : applicantNames;
 
+            var approvedAtUtc = ToUtc(ops.ApprovedAtUtc)
+                ?? (canonicalAiStatus == "Approved"
+                    ? (ToUtc(ops.LastVerifiedGovernmentStatusUtc) ?? ToUtc(app.UpdatedAt) ?? ToUtc(app.CreatedAt))
+                    : null);
+            DateTime? printDeadlineUtc = canonicalAiStatus == "Approved" && approvedAtUtc.HasValue
+                ? approvedAtUtc.Value.AddDays(30)
+                : null;
+
             matched.Add(new AiTrackedVisaItemDto(
                 ApplicationId: app.Id,
                 DocumentNumber: app.DocumentNumber ?? $"#{app.Id}",
@@ -567,7 +575,11 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 CheckedByAi: true,
                 LastAiCheckedAtUtc: ToUtc(ops.LastVerifiedGovernmentStatusUtc),
                 CreatedAtUtc: ToUtc(app.CreatedAt),
-                ApplicantWithPassports: applicantWithPassports
+                ApplicantWithPassports: applicantWithPassports,
+                SharedToCustomer: app.SharedToCustomer,
+                SharedToCustomerAtUtc: ToUtc(app.SharedToCustomerAtUtc),
+                ApprovedAtUtc: approvedAtUtc,
+                PrintDeadlineUtc: printDeadlineUtc
             ));
         }
 
@@ -582,23 +594,39 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 .ToList();
         }
 
+        var nowUtc = DateTime.UtcNow;
+        var expiringCutoffUtc = nowUtc.AddDays(7);
+        var pendingPrintCount = matched.Count(x => x.AiGovernmentStatus == "Approved");
+        var printedCount = matched.Count(x => x.AiGovernmentStatus == "Printed");
         var summary = new AiTrackedVisaSummaryCountsDto(
             TotalTracked: matched.Count,
-            ApprovedCount: matched.Count(x => x.AiGovernmentStatus is "Approved" or "Printed"),
+            ApprovedCount: pendingPrintCount + printedCount,
             RejectedCount: matched.Count(x => x.AiGovernmentStatus == "Rejected"),
-            PrintedCount: matched.Count(x => x.AiGovernmentStatus == "Printed")
+            PrintedCount: printedCount,
+            PendingPrintCount: pendingPrintCount,
+            SharedCount: matched.Count(x => x.SharedToCustomer),
+            ExpiringSoonCount: matched.Count(x =>
+                x.AiGovernmentStatus == "Approved" &&
+                x.PrintDeadlineUtc.HasValue &&
+                x.PrintDeadlineUtc.Value <= expiringCutoffUtc)
         );
 
-        if (!string.IsNullOrWhiteSpace(aiStatus) && !string.Equals(aiStatus.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        var statusFilter = (aiStatus ?? string.Empty).Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(statusFilter) && statusFilter != "all")
         {
-            var statusFilter = aiStatus.Trim().ToLowerInvariant();
             matched = matched.Where(x => x.AiGovernmentStatus.ToLowerInvariant() == statusFilter).ToList();
         }
 
-        var ordered = matched
-            .OrderByDescending(x => x.LastAiCheckedAtUtc ?? x.CreatedAtUtc ?? DateTime.MinValue)
-            .ThenByDescending(x => x.ApplicationId)
-            .ToList();
+        var ordered = statusFilter == "approved"
+            ? matched
+                .OrderBy(x => x.PrintDeadlineUtc ?? DateTime.MaxValue)
+                .ThenByDescending(x => x.LastAiCheckedAtUtc ?? x.CreatedAtUtc ?? DateTime.MinValue)
+                .ThenByDescending(x => x.ApplicationId)
+                .ToList()
+            : matched
+                .OrderByDescending(x => x.LastAiCheckedAtUtc ?? x.CreatedAtUtc ?? DateTime.MinValue)
+                .ThenByDescending(x => x.ApplicationId)
+                .ToList();
 
         var totalCount = ordered.Count;
         var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)pageSize));

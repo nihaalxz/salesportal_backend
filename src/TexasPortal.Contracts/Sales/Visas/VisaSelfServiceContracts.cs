@@ -94,14 +94,31 @@ public sealed record AiTrackedVisaItemDto(
     bool CheckedByAi,
     DateTime? LastAiCheckedAtUtc,
     DateTime? CreatedAtUtc,
-    string? ApplicantWithPassports = null
+    string? ApplicantWithPassports = null,
+    bool SharedToCustomer = false,
+    DateTime? SharedToCustomerAtUtc = null,
+    DateTime? ApprovedAtUtc = null,
+    DateTime? PrintDeadlineUtc = null
 );
 
 public sealed record AiTrackedVisaSummaryCountsDto(
     int TotalTracked,
     int ApprovedCount,
     int RejectedCount,
-    int PrintedCount = 0
+    int PrintedCount = 0,
+    int PendingPrintCount = 0,
+    int SharedCount = 0,
+    int ExpiringSoonCount = 0
+);
+
+public sealed record UpdateVisaSharedToCustomerRequest(
+    bool SharedToCustomer
+);
+
+public sealed record UpdateVisaSharedToCustomerResponse(
+    long ApplicationId,
+    bool SharedToCustomer,
+    DateTime? SharedToCustomerAtUtc
 );
 
 public sealed record AiTrackedVisaListResponse(

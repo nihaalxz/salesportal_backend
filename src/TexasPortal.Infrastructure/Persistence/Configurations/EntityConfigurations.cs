@@ -287,6 +287,9 @@ public class SalesVisaApplicationConfiguration : IEntityTypeConfiguration<SalesV
         builder.Property(x => x.ProcessingStatus).HasColumnName("processing_status").HasMaxLength(255);
         builder.Property(x => x.IsDealClosed).HasColumnName("is_deal_closed");
         builder.Property(x => x.OperationClosed).HasColumnName("operation_closed");
+        builder.Property(x => x.SharedToCustomer).HasColumnName("shared_to_customer").HasDefaultValue(false);
+        builder.Property(x => x.SharedToCustomerAtUtc).HasColumnName("shared_to_customer_at_utc");
+        builder.Property(x => x.SharedToCustomerByUserId).HasColumnName("shared_to_customer_by_user_id");
         builder.Property(x => x.PaymentStatus).HasColumnName("payment_status").HasMaxLength(255);
         builder.Property(x => x.VisaDocument).HasColumnName("visa_document").HasMaxLength(255);
         builder.Property(x => x.ApprovalNote).HasColumnName("approval_note");

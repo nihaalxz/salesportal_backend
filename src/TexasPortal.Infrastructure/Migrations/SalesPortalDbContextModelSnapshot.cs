@@ -17,7 +17,7 @@ namespace TexasPortal.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.15")
+                .HasAnnotation("ProductVersion", "9.0.0")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -3284,6 +3284,20 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Property<string>("RejectionNote")
                         .HasColumnType("nvarchar(max)")
                         .HasColumnName("rejection_note");
+
+                    b.Property<bool>("SharedToCustomer")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false)
+                        .HasColumnName("shared_to_customer");
+
+                    b.Property<DateTime?>("SharedToCustomerAtUtc")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("shared_to_customer_at_utc");
+
+                    b.Property<long?>("SharedToCustomerByUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("shared_to_customer_by_user_id");
 
                     b.Property<long?>("SupplierId")
                         .HasColumnType("bigint")

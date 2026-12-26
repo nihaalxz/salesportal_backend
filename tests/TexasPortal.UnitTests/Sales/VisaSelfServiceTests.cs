@@ -732,4 +732,57 @@ public sealed class VisaSelfServiceTests
         Assert.Single(printedOnly.Items);
         Assert.Equal(507, printedOnly.Items[0].ApplicationId);
     }
+
+    [Fact]
+    public async Task GetAiTrackedVisasAsync_ApprovedTabComputes30DayPrintDeadlineAndSortsSoonestFirst()
+    {
+        var (writeDb, readDb) = CreateDbs();
+        using var _1 = writeDb;
+        using var _2 = readDb;
+
+        writeDb.HeadsDbSet.Add(new Head { Id = 20, CreatedBy = 10, FirstName = "Ali", LastName = "Hassan", MobileNo = "1", Email = "a@b.com", Nationality = "BH", Address = "Manama", Status = "active" });
+
+        var expiringApprovedAt = DateTime.UtcNow.AddDays(-26); // 4 days left (<= 7d warning)
+        var freshApprovedAt = DateTime.UtcNow.AddDays(-2);     // 28 days left
+
+        var vSoon = new SalesVisaApplication
+        {
+            Id = 601, DocumentNumber = "TXSVISA-601", UserId = 10, CountryId = 1, HeadId = 20,
+            ClientType = "customer", ProcessingStatus = "approved", VisaPackName = "Bahrain 14D",
+            SharedToCustomer = true, SharedToCustomerAtUtc = DateTime.UtcNow.AddHours(-3),
+            CreatedAt = expiringApprovedAt
+        };
+        vSoon.Applicants.Add(new SalesVisaApplicant { Id = 6001, FName = "Soon", LName = "One", PassportNo = "PS601" });
+
+        var vFresh = new SalesVisaApplication
+        {
+            Id = 602, DocumentNumber = "TXSVISA-602", UserId = 10, CountryId = 1, HeadId = 20,
+            ClientType = "customer", ProcessingStatus = "approved", VisaPackName = "Bahrain 14D",
+            SharedToCustomer = false,
+            CreatedAt = freshApprovedAt
+        };
+        vFresh.Applicants.Add(new SalesVisaApplicant { Id = 6002, FName = "Fresh", LName = "Two", PassportNo = "PS602" });
+
+        writeDb.SalesVisaApplicationsDbSet.AddRange(vSoon, vFresh);
+        await writeDb.SaveChangesAsync();
+
+        var opsClient = new CustomBatchOpsClient(new Dictionary<long, OperationsVisaStatusBatchDto>
+        {
+            [601] = new(601, "Op1", "Approved", "Verified", DateTime.UtcNow, false, CheckedByAi: true, ApprovedAtUtc: expiringApprovedAt),
+            [602] = new(602, "Op1", "Approved", "Verified", DateTime.UtcNow, false, CheckedByAi: true, ApprovedAtUtc: freshApprovedAt)
+        });
+
+        var svc = new VisaSelfServiceService(readDb, opsClient, new StubAgentsApiClient());
+        var res = await svc.GetAiTrackedVisasAsync(10, aiStatus: "Approved");
+
+        Assert.Equal(2, res.Summary.PendingPrintCount);
+        Assert.Equal(1, res.Summary.SharedCount);
+        Assert.Equal(1, res.Summary.ExpiringSoonCount);
+        Assert.Equal(2, res.Items.Count);
+        Assert.Equal(601, res.Items[0].ApplicationId);
+        Assert.True(res.Items[0].SharedToCustomer);
+        Assert.Equal(expiringApprovedAt.AddDays(30), res.Items[0].PrintDeadlineUtc);
+        Assert.Equal(602, res.Items[1].ApplicationId);
+        Assert.False(res.Items[1].SharedToCustomer);
+    }
 }

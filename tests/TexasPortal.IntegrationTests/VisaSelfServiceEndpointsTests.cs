@@ -399,4 +399,36 @@ public class VisaSelfServiceEndpointsTests : IClassFixture<SalesApiTestFactory>,
         Assert.Equal("Y6200640", item.PassportNo);
         Assert.Equal("9542229", item.GovtFeeReference);
     }
+
+    [Fact]
+    public async Task SharedToCustomer_PersistsForOwnerAndRejectsOtherSalesmen()
+    {
+        _client.DefaultRequestHeaders.Remove("X-OPS-KEY");
+        _client.DefaultRequestHeaders.Remove("X-Test-Authenticated");
+        _client.DefaultRequestHeaders.Remove("X-Test-UserId");
+        _client.DefaultRequestHeaders.Remove("X-Test-Role");
+
+        _client.DefaultRequestHeaders.Add("X-Test-Authenticated", "true");
+        _client.DefaultRequestHeaders.Add("X-Test-UserId", _salesmanBId.ToString());
+        _client.DefaultRequestHeaders.Add("X-Test-Role", "Salesman");
+
+        var forbidRes = await _client.PatchAsJsonAsync($"/api/sales/visas/{_visaAId}/shared-to-customer", new { sharedToCustomer = true });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidRes.StatusCode);
+
+        _client.DefaultRequestHeaders.Remove("X-Test-UserId");
+        _client.DefaultRequestHeaders.Add("X-Test-UserId", _salesmanAId.ToString());
+
+        var okRes = await _client.PatchAsJsonAsync($"/api/sales/visas/{_visaAId}/shared-to-customer", new { sharedToCustomer = true });
+        Assert.Equal(HttpStatusCode.OK, okRes.StatusCode);
+        var updated = await okRes.Content.ReadFromJsonAsync<UpdateVisaSharedToCustomerResponse>();
+        Assert.NotNull(updated);
+        Assert.True(updated!.SharedToCustomer);
+        Assert.NotNull(updated.SharedToCustomerAtUtc);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SalesPortalDbContext>();
+        var entity = await db.SalesVisaApplicationsDbSet.AsNoTracking().SingleAsync(x => x.Id == _visaAId);
+        Assert.True(entity.SharedToCustomer);
+        Assert.Equal(_salesmanAId, entity.SharedToCustomerByUserId);
+    }
 }

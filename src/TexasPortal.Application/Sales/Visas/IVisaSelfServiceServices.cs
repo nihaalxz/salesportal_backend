@@ -48,7 +48,8 @@ public sealed record OperationsVisaStatusBatchDto(
     bool AwaitingOperatorConfirmation,
     bool CheckedByAi = false,
     DateTime? NextScheduledCheckUtc = null,
-    bool RequiresManualReview = false
+    bool RequiresManualReview = false,
+    DateTime? ApprovedAtUtc = null
 );
 
 public sealed record OperationsProjectionLookupResult(

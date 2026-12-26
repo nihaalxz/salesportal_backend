@@ -4,7 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using TexasPortal.Application.Common.Interfaces;
+using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales.Visas;
 using TexasPortal.Contracts.Common;
 using TexasPortal.Contracts.Sales.Visas;
@@ -20,15 +22,18 @@ public sealed class VisasSelfServiceController : ControllerBase
     private readonly IVisaSelfServiceService _selfService;
     private readonly IBahrainLiveVisaService _liveVisaService;
     private readonly ICurrentUser _currentUser;
+    private readonly ISalesPortalDbContext _writeDb;
 
     public VisasSelfServiceController(
         IVisaSelfServiceService selfService,
         IBahrainLiveVisaService liveVisaService,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        ISalesPortalDbContext writeDb)
     {
         _selfService = selfService;
         _liveVisaService = liveVisaService;
         _currentUser = currentUser;
+        _writeDb = writeDb;
     }
 
     private bool TryGetUserId(out long userId)
@@ -57,6 +62,37 @@ public sealed class VisasSelfServiceController : ControllerBase
         Response.Headers["Cache-Control"] = "no-store";
         var result = await _selfService.GetAiTrackedVisasAsync(userId, aiStatus, searchTerm, page, pageSize, ct);
         return Ok(result);
+    }
+
+    [HttpPatch("{id:long}/shared-to-customer")]
+    [ProducesResponseType(typeof(UpdateVisaSharedToCustomerResponse), 200)]
+    [ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404)]
+    public async Task<IActionResult> UpdateSharedToCustomer(
+        [FromRoute] long id,
+        [FromBody] UpdateVisaSharedToCustomerRequest request,
+        CancellationToken ct = default)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        if (request == null) return BadRequest(new { message = "Request body is required." });
+
+        var app = await _writeDb.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (app == null) return NotFound(new { message = "Visa application not found." });
+        if (app.UserId != userId) return Forbid();
+
+        var nowUtc = DateTime.UtcNow;
+        app.SharedToCustomer = request.SharedToCustomer;
+        app.SharedToCustomerAtUtc = request.SharedToCustomer ? nowUtc : null;
+        app.SharedToCustomerByUserId = request.SharedToCustomer ? userId : null;
+        app.UpdatedAt = nowUtc;
+
+        await _writeDb.SaveChangesAsync(ct);
+
+        return Ok(new UpdateVisaSharedToCustomerResponse(
+            ApplicationId: app.Id,
+            SharedToCustomer: app.SharedToCustomer,
+            SharedToCustomerAtUtc: app.SharedToCustomerAtUtc.HasValue
+                ? DateTime.SpecifyKind(app.SharedToCustomerAtUtc.Value, DateTimeKind.Utc)
+                : null));
     }
 
     [HttpGet("{id:long}/status-summary")]
