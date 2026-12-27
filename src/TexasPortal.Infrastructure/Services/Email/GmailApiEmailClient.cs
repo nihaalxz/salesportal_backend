@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -23,6 +25,9 @@ namespace TexasPortal.Infrastructure.Services.Email;
 public sealed class GmailApiEmailClient : IEmailProviderClient
 {
     private const string GmailBase = "https://gmail.googleapis.com/gmail/v1/users/me";
+    private const int MaxMetadataConcurrency = 5;
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(25);
+    private static readonly ConcurrentDictionary<long, SemaphoreSlim> TokenRefreshLocks = new();
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IEmailCredentialProtector _protector;
     private readonly ISalesPortalDbContext _db;
@@ -43,21 +48,77 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         _webRootPath = env?.WebRootPath;
     }
 
+    private static bool NeedsRefresh(UserEmailAccount account, string accessToken) =>
+        string.IsNullOrEmpty(accessToken) ||
+        (account.TokenExpiresAtUtc.HasValue && account.TokenExpiresAtUtc.Value <= DateTime.UtcNow.AddMinutes(2));
+
     private async Task<HttpClient> CreateAuthorizedClientAsync(UserEmailAccount account, CancellationToken ct)
     {
         var accessToken = !string.IsNullOrEmpty(account.EncryptedAccessToken)
             ? _protector.Unprotect(account.EncryptedAccessToken)
             : string.Empty;
 
-        if (string.IsNullOrEmpty(accessToken) ||
-            (account.TokenExpiresAtUtc.HasValue && account.TokenExpiresAtUtc.Value <= DateTime.UtcNow.AddMinutes(2)))
+        if (NeedsRefresh(account, accessToken))
         {
-            accessToken = await RefreshAccessTokenAsync(account, ct);
+            var gate = account.Id > 0
+                ? TokenRefreshLocks.GetOrAdd(account.Id, static _ => new SemaphoreSlim(1, 1))
+                : null;
+
+            if (gate != null) await gate.WaitAsync(ct);
+            try
+            {
+                accessToken = !string.IsNullOrEmpty(account.EncryptedAccessToken)
+                    ? _protector.Unprotect(account.EncryptedAccessToken)
+                    : string.Empty;
+                if (NeedsRefresh(account, accessToken))
+                {
+                    accessToken = await RefreshAccessTokenAsync(account, ct);
+                }
+            }
+            finally
+            {
+                gate?.Release();
+            }
         }
 
         var client = _httpClientFactory.CreateClient();
+        client.Timeout = RequestTimeout;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         return client;
+    }
+
+    private static bool IsTransientStatusCode(HttpStatusCode code) =>
+        code == HttpStatusCode.TooManyRequests ||
+        code == HttpStatusCode.InternalServerError ||
+        code == HttpStatusCode.BadGateway ||
+        code == HttpStatusCode.ServiceUnavailable ||
+        code == HttpStatusCode.GatewayTimeout;
+
+    private static async Task<HttpResponseMessage> SendWithRetryAsync(
+        HttpClient http,
+        Func<HttpRequestMessage> requestFactory,
+        CancellationToken ct)
+    {
+        int[] delaysMs = { 200, 600 };
+        for (int attempt = 0; ; attempt++)
+        {
+            using var req = requestFactory();
+            HttpResponseMessage? res = null;
+            try
+            {
+                res = await http.SendAsync(req, ct);
+                if (!IsTransientStatusCode(res.StatusCode) || attempt >= delaysMs.Length)
+                    return res;
+
+                res.Dispose();
+            }
+            catch (HttpRequestException) when (attempt < delaysMs.Length && !ct.IsCancellationRequested)
+            {
+                res?.Dispose();
+            }
+
+            await Task.Delay(delaysMs[attempt], ct);
+        }
     }
 
     private async Task<string> RefreshAccessTokenAsync(UserEmailAccount account, CancellationToken ct)
@@ -70,7 +131,8 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         var clientSecret = _config["EmailIntegration:Google:ClientSecret"] ?? throw new InvalidOperationException("Google OAuth ClientSecret is not configured.");
 
         var http = _httpClientFactory.CreateClient();
-        var res = await http.PostAsync(
+        http.Timeout = RequestTimeout;
+        using var res = await http.PostAsync(
             "https://oauth2.googleapis.com/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -112,21 +174,24 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
     {
         var http = await CreateAuthorizedClientAsync(account, ct);
 
-        var inboxTask = http.GetAsync($"{GmailBase}/labels/INBOX", ct);
-        var draftsTask = http.GetAsync($"{GmailBase}/labels/DRAFT", ct);
+        var inboxTask = SendWithRetryAsync(http, () => new HttpRequestMessage(HttpMethod.Get, $"{GmailBase}/labels/INBOX"), ct);
+        var draftsTask = SendWithRetryAsync(http, () => new HttpRequestMessage(HttpMethod.Get, $"{GmailBase}/labels/DRAFT"), ct);
         await Task.WhenAll(inboxTask, draftsTask);
 
+        using var inboxRes = inboxTask.Result;
+        using var draftsRes = draftsTask.Result;
+
         int inboxUnread = 0;
-        if (inboxTask.Result.IsSuccessStatusCode)
+        if (inboxRes.IsSuccessStatusCode)
         {
-            using var doc = JsonDocument.Parse(await inboxTask.Result.Content.ReadAsStringAsync(ct));
+            using var doc = JsonDocument.Parse(await inboxRes.Content.ReadAsStringAsync(ct));
             if (doc.RootElement.TryGetProperty("messagesUnread", out var u)) inboxUnread = u.GetInt32();
         }
 
         int draftsCount = 0;
-        if (draftsTask.Result.IsSuccessStatusCode)
+        if (draftsRes.IsSuccessStatusCode)
         {
-            using var doc = JsonDocument.Parse(await draftsTask.Result.Content.ReadAsStringAsync(ct));
+            using var doc = JsonDocument.Parse(await draftsRes.Content.ReadAsStringAsync(ct));
             if (doc.RootElement.TryGetProperty("messagesTotal", out var t)) draftsCount = t.GetInt32();
         }
 
@@ -145,7 +210,7 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
             url += $"&q={Uri.EscapeDataString(query.Trim())}";
         }
 
-        var listRes = await http.GetAsync(url, ct);
+        using var listRes = await SendWithRetryAsync(http, () => new HttpRequestMessage(HttpMethod.Get, url), ct);
         listRes.EnsureSuccessStatusCode();
 
         using var listDoc = JsonDocument.Parse(await listRes.Content.ReadAsStringAsync(ct));
@@ -163,7 +228,19 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
         var skip = Math.Max(0, (page - 1) * pageSize);
         var pageIds = allIds.Skip(skip).Take(pageSize).ToList();
 
-        var detailTasks = pageIds.Select(id => FetchMetadataSummaryAsync(http, id, folder, ct));
+        using var throttle = new SemaphoreSlim(MaxMetadataConcurrency, MaxMetadataConcurrency);
+        var detailTasks = pageIds.Select(async id =>
+        {
+            await throttle.WaitAsync(ct);
+            try
+            {
+                return await FetchMetadataSummaryAsync(http, id, folder, ct);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        });
         var summaries = (await Task.WhenAll(detailTasks)).Where(x => x != null).Cast<EmailMessageSummary>().ToList();
 
         var hasMore = allIds.Count > skip + pageSize || listDoc.RootElement.TryGetProperty("nextPageToken", out _);
@@ -172,7 +249,8 @@ public sealed class GmailApiEmailClient : IEmailProviderClient
 
     private static async Task<EmailMessageSummary?> FetchMetadataSummaryAsync(HttpClient http, string id, string folder, CancellationToken ct)
     {
-        var res = await http.GetAsync($"{GmailBase}/messages/{Uri.EscapeDataString(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date", ct);
+        var metadataUrl = $"{GmailBase}/messages/{Uri.EscapeDataString(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date";
+        using var res = await SendWithRetryAsync(http, () => new HttpRequestMessage(HttpMethod.Get, metadataUrl), ct);
         if (!res.IsSuccessStatusCode) return null;
 
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));

@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Net.Smtp;
 using MailKit.Security;
@@ -47,6 +48,12 @@ public sealed class EmailController : ControllerBase
 
     private IActionResult MapEmailException(Exception ex, string title, long userId)
     {
+        if (ex is OperationCanceledException && HttpContext?.RequestAborted.IsCancellationRequested == true)
+        {
+            _logger.LogDebug("Email operation '{Title}' cancelled by client for UserId={UserId}", title, userId);
+            return StatusCode(499);
+        }
+
         _logger.LogError(ex, "Email operation '{Title}' failed for UserId={UserId}", title, userId);
         return ex switch
         {
@@ -58,7 +65,13 @@ public sealed class EmailController : ControllerBase
                 Problem(detail: $"SMTP error: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
             ImapCommandException or ImapProtocolException =>
                 Problem(detail: $"IMAP error: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
-            SocketException or TimeoutException or HttpRequestException =>
+            SslHandshakeException =>
+                Problem(detail: $"Email server TLS/SSL handshake failed: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
+            ServiceNotConnectedException or ServiceNotAuthenticatedException =>
+                Problem(detail: $"Mail server connection dropped unexpectedly: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
+            OperationCanceledException or TimeoutException =>
+                Problem(detail: "Mail server request timed out. Please try again.", statusCode: StatusCodes.Status504GatewayTimeout, title: title),
+            IOException or SocketException or HttpRequestException =>
                 Problem(detail: $"Unable to reach mail server: {ex.Message}", statusCode: StatusCodes.Status502BadGateway, title: title),
             InvalidOperationException =>
                 Problem(detail: ex.Message, statusCode: StatusCodes.Status400BadRequest, title: title),
