@@ -100,5 +100,7 @@ public interface IVisaSelfServiceService
         string? searchTerm = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        long? headId = null,
+        long? agentId = null);
 }

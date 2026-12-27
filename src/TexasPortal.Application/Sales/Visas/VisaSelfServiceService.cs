@@ -447,7 +447,9 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
         string? searchTerm = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        long? headId = null,
+        long? agentId = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -471,13 +473,24 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
         }
 
         // Load only owned Bahrain visa records strictly read-only
-        var ownedBahrainApps = await _db.SalesVisaApplications
+        var query = _db.SalesVisaApplications
             .AsNoTracking()
             .Include(x => x.Head)
             .Include(x => x.Applicants)
             .Where(x => x.UserId == salesmanUserId &&
                         ((bahrainCountryIds.Count > 0 && bahrainCountryIds.Contains(x.CountryId)) ||
-                         (x.VisaPackName != null && x.VisaPackName.ToLower().Contains("bahrain"))))
+                         (x.VisaPackName != null && x.VisaPackName.ToLower().Contains("bahrain"))));
+
+        if (headId.HasValue && headId.Value > 0)
+        {
+            query = query.Where(x => x.HeadId == headId.Value);
+        }
+        else if (agentId.HasValue && agentId.Value > 0)
+        {
+            query = query.Where(x => x.AgentId == agentId.Value);
+        }
+
+        var ownedBahrainApps = await query
             .OrderByDescending(x => x.CreatedAt ?? DateTime.MinValue)
             .ThenByDescending(x => x.Id)
             .ToListAsync(ct);

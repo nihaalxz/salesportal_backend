@@ -53,6 +53,8 @@ public sealed class VisasSelfServiceController : ControllerBase
         [FromQuery] string? searchTerm = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] long? headId = null,
+        [FromQuery] long? agentId = null,
         CancellationToken ct = default)
     {
         if (!TryGetUserId(out var userId)) return Unauthorized();
@@ -60,7 +62,7 @@ public sealed class VisasSelfServiceController : ControllerBase
             return BadRequest(new { message = "Invalid paging parameters." });
 
         Response.Headers["Cache-Control"] = "no-store";
-        var result = await _selfService.GetAiTrackedVisasAsync(userId, aiStatus, searchTerm, page, pageSize, ct);
+        var result = await _selfService.GetAiTrackedVisasAsync(userId, aiStatus, searchTerm, page, pageSize, ct, headId, agentId);
         return Ok(result);
     }
 

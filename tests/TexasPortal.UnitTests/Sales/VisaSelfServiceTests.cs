@@ -785,4 +785,70 @@ public sealed class VisaSelfServiceTests
         Assert.Equal(602, res.Items[1].ApplicationId);
         Assert.False(res.Items[1].SharedToCustomer);
     }
+
+    [Fact]
+    public async Task GetAiTrackedVisasAsync_FiltersByHeadIdAndAgentId()
+    {
+        var (writeDb, readDb) = CreateDbs();
+        await using var _write = writeDb;
+        await using var _read = readDb;
+
+        var headA = new Head
+        {
+            Id = 201, FirstName = "Alpha", LastName = "Customer",
+            MobileNo = "33000201", Email = "alpha@example.com", Nationality = "Bahraini", Address = "Manama"
+        };
+        var headB = new Head
+        {
+            Id = 202, FirstName = "Beta", LastName = "Customer",
+            MobileNo = "33000202", Email = "beta@example.com", Nationality = "Bahraini", Address = "Riffa"
+        };
+        writeDb.HeadsDbSet.AddRange(headA, headB);
+
+        var custA = new SalesVisaApplication
+        {
+            Id = 701, DocumentNumber = "TXSVISA-701", UserId = 10, CountryId = 1, HeadId = 201,
+            ClientType = "customer", ProcessingStatus = "approved", VisaPackName = "Bahrain 14D",
+            CreatedAt = DateTime.UtcNow
+        };
+        custA.Applicants.Add(new SalesVisaApplicant { Id = 7001, FName = "App", LName = "One", PassportNo = "P701" });
+
+        var custB = new SalesVisaApplication
+        {
+            Id = 702, DocumentNumber = "TXSVISA-702", UserId = 10, CountryId = 1, HeadId = 202,
+            ClientType = "customer", ProcessingStatus = "approved", VisaPackName = "Bahrain 14D",
+            CreatedAt = DateTime.UtcNow
+        };
+        custB.Applicants.Add(new SalesVisaApplicant { Id = 7002, FName = "App", LName = "Two", PassportNo = "P702" });
+
+        var agentApp = new SalesVisaApplication
+        {
+            Id = 703, DocumentNumber = "TXSVISA-703", UserId = 10, CountryId = 1, HeadId = null, AgentId = 88,
+            Agent = "Falcon Travels", ClientType = "agent", ProcessingStatus = "printed", VisaPackName = "Bahrain 14D",
+            CreatedAt = DateTime.UtcNow
+        };
+        agentApp.Applicants.Add(new SalesVisaApplicant { Id = 7003, FName = "App", LName = "Three", PassportNo = "P703" });
+
+        writeDb.SalesVisaApplicationsDbSet.AddRange(custA, custB, agentApp);
+        await writeDb.SaveChangesAsync();
+
+        var opsClient = new CustomBatchOpsClient(new Dictionary<long, OperationsVisaStatusBatchDto>
+        {
+            [701] = new(701, "Op1", "Approved", "Verified", DateTime.UtcNow, false, CheckedByAi: true),
+            [702] = new(702, "Op1", "Approved", "Verified", DateTime.UtcNow, false, CheckedByAi: true),
+            [703] = new(703, "Op1", "Printed", "Verified", DateTime.UtcNow, false, CheckedByAi: true)
+        });
+
+        var svc = new VisaSelfServiceService(readDb, opsClient, new StubAgentsApiClient());
+
+        var byHead = await svc.GetAiTrackedVisasAsync(10, aiStatus: "all", headId: 201);
+        var onlyHead = Assert.Single(byHead.Items);
+        Assert.Equal(701, onlyHead.ApplicationId);
+        Assert.Equal(1, byHead.Summary.TotalTracked);
+
+        var byAgent = await svc.GetAiTrackedVisasAsync(10, aiStatus: "all", agentId: 88);
+        var onlyAgent = Assert.Single(byAgent.Items);
+        Assert.Equal(703, onlyAgent.ApplicationId);
+        Assert.Equal(1, byAgent.Summary.PrintedCount);
+    }
 }
