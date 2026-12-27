@@ -2174,11 +2174,13 @@ public sealed class SalesReadService : ISalesReadService
                 q = q.Where(x => (x.FirstName != null && x.FirstName.ToLower().Contains(tok)) || 
                                  (x.LastName != null && x.LastName.ToLower().Contains(tok)) || 
                                  ((x.FirstName != null ? x.FirstName : "") + " " + (x.LastName != null ? x.LastName : "")).ToLower().Contains(tok) ||
+                                 (x.UserId != null && x.UserId.ToLower().Contains(tok)) ||
                                  (x.Email != null && x.Email.ToLower().Contains(tok)) || 
                                  (x.MobileNo != null && x.MobileNo.Contains(tok)));
             }
         }
         return await q
+            .OrderByDescending(x => x.Id)
             .Take(limit)
             .Select(x => new TexasPortal.Contracts.Sales.Heads.HeadLookupResponse
             {

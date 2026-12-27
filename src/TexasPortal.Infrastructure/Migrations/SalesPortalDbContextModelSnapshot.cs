@@ -979,14 +979,18 @@ namespace TexasPortal.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CreatedBy");
-
                     b.HasIndex("Email")
                         .IsUnique();
+
+                    b.HasIndex("MobileNo")
+                        .HasDatabaseName("IX_heads_mobile_no");
 
                     b.HasIndex("UserId")
                         .IsUnique()
                         .HasFilter("[user_id] IS NOT NULL");
+
+                    b.HasIndex("CreatedBy", "Type", "Status", "DeletedAt")
+                        .HasDatabaseName("IX_heads_created_by_type_status_deleted_at");
 
                     b.ToTable("heads", (string)null);
                 });

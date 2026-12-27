@@ -86,16 +86,7 @@ public sealed class CreateHeadHandler
         }
 
         // ── 2. Unique Customer Code Generation ─────────────────────────────────
-        string userIdCode = "";
-        var rand = new Random();
-        bool isUnique = false;
-        
-        while (!isUnique)
-        {
-            var codeNum = rand.Next(100, 1000); // 100 to 999
-            userIdCode = "TX" + codeNum;
-            isUnique = !await _db.Heads.AnyAsync(h => h.UserId == userIdCode, ct);
-        }
+        var userIdCode = await GenerateUniqueUserIdCodeAsync(ct);
 
         // ── 3. Create Entity ──────────────────────────────────────────────────
         var head = new Head
@@ -116,7 +107,21 @@ public sealed class CreateHeadHandler
         };
 
         _db.Heads.Add(head);
-        await _db.SaveChangesAsync(ct);
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+                break;
+            }
+            catch (DbUpdateException ex) when (attempt < 2 && IsUserIdUniqueConstraintViolation(ex))
+            {
+                // Regenerate UserId and retry if two concurrent requests picked the same TX code
+                head.UserId = attempt == 1
+                    ? "TX" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()
+                    : await GenerateUniqueUserIdCodeAsync(ct);
+            }
+        }
 
         // ── 4. Build Response ─────────────────────────────────────────────────
         var response = new HeadDetailResponse
@@ -135,5 +140,38 @@ public sealed class CreateHeadHandler
         };
 
         return CreateHeadResult.Success(response);
+    }
+
+    private static bool IsUserIdUniqueConstraintViolation(DbUpdateException ex)
+    {
+        var message = ex.InnerException?.Message ?? ex.Message;
+        return message.Contains("IX_heads_user_id", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<string> GenerateUniqueUserIdCodeAsync(CancellationToken ct)
+    {
+        var tiers = new (int Min, int Max, int Attempts)[]
+        {
+            (100, 1000, 5),
+            (1000, 10000, 10),
+            (10000, 100000, 10),
+            (100000, 1000000, 10),
+            (1000000, 10000000, 10)
+        };
+
+        foreach (var (min, max, attempts) in tiers)
+        {
+            for (int i = 0; i < attempts; i++)
+            {
+                var candidate = "TX" + Random.Shared.Next(min, max);
+                var exists = await _db.Heads.AnyAsync(h => h.UserId == candidate, ct);
+                if (!exists)
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return "TX" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
     }
 }

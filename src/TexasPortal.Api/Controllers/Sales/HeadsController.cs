@@ -218,7 +218,7 @@ public sealed class HeadsController : ControllerBase
         if (!_currentUser.IsAuthenticated || _currentUser.UserId is not { } userId)
             return Unauthorized();
 
-        if (limit is < 1 or > 1000) return BadRequest("limit must be between 1 and 1000");
+        if (limit is < 1 or > 5000) return BadRequest("limit must be between 1 and 5000");
 
         var result = await _salesReadService.LookupHeadsAsync(userId, search, limit, type, ct);
         return Ok(result);

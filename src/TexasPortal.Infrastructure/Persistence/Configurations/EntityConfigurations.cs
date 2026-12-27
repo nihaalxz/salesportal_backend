@@ -44,6 +44,7 @@ public class HeadConfiguration : IEntityTypeConfiguration<Head>
         builder.Property(x => x.FirstName).HasColumnName("first_name").HasMaxLength(255);
         builder.Property(x => x.LastName).HasColumnName("last_name").HasMaxLength(255);
         builder.Property(x => x.MobileNo).HasColumnName("mobile_no").HasMaxLength(20);
+        builder.HasIndex(x => x.MobileNo).HasDatabaseName("IX_heads_mobile_no");
         builder.Property(x => x.Email).HasColumnName("email").HasMaxLength(255);
         builder.HasIndex(x => x.Email).IsUnique();
         builder.Property(x => x.Nationality).HasColumnName("nationality").HasMaxLength(255).IsRequired(false);
@@ -54,6 +55,9 @@ public class HeadConfiguration : IEntityTypeConfiguration<Head>
         builder.Property(x => x.DeletedAt).HasColumnName("deleted_at");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at");
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+
+        builder.HasIndex(x => new { x.CreatedBy, x.Type, x.Status, x.DeletedAt })
+            .HasDatabaseName("IX_heads_created_by_type_status_deleted_at");
 
         builder.HasOne(x => x.Creator)
             .WithMany()

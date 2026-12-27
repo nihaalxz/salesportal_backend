@@ -76,13 +76,17 @@ public sealed class AgentsApiClient : IAgentsApiClient
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim().ToLower();
-            list = list.Where(a => 
-                (a.FirstName != null && a.FirstName.ToLower().Contains(term)) || 
-                (a.LastName != null && a.LastName.ToLower().Contains(term)) || 
-                (a.Email != null && a.Email.ToLower().Contains(term)) || 
-                (a.MobileNo != null && a.MobileNo.Contains(term))
-            );
+            var tokens = search.Trim().ToLower().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var tok in tokens)
+            {
+                list = list.Where(a =>
+                    (a.FirstName != null && a.FirstName.ToLower().Contains(tok)) ||
+                    (a.LastName != null && a.LastName.ToLower().Contains(tok)) ||
+                    ($"{a.FirstName ?? ""} {a.LastName ?? ""}".ToLower().Contains(tok)) ||
+                    (a.Email != null && a.Email.ToLower().Contains(tok)) ||
+                    (a.MobileNo != null && a.MobileNo.Contains(tok))
+                );
+            }
         }
 
         return list.Take(limit).ToList();

@@ -148,4 +148,80 @@ public class LeadCrmServiceTests
         Assert.Equal("Traveler", createdHead.LastName);
         Assert.Equal("+97336665544", createdHead.MobileNo);
     }
+
+    [Fact]
+    public async Task CreateHead_ExpandsCodeRangeCleanly_WhenAllTx100To999AreTaken()
+    {
+        await using var db = CreateInMemoryDb();
+        for (int code = 100; code < 1000; code++)
+        {
+            db.HeadsDbSet.Add(new Head
+            {
+                CreatedBy = 10,
+                UserId = $"TX{code}",
+                Type = "customer",
+                FirstName = $"Existing{code}",
+                MobileNo = $"+973000{code:D4}",
+                Email = $"head{code}@example.com",
+                Nationality = "Bahraini",
+                Address = "Manama",
+                Status = "active"
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var handler = new CreateHeadHandler(db);
+        var res = await handler.HandleAsync(new CreateHeadCommand(
+            CurrentUserId: 10,
+            new Contracts.Sales.Heads.CreateHeadRequest(
+                FirstName: "Nihaal",
+                LastName: "m",
+                Type: "customer",
+                MobileNo: "+97374125893",
+                Email: "nihaal12343@gmail.com",
+                Nationality: "Bahraini",
+                Address: "cc")));
+
+        Assert.Equal(CreateHeadResultStatus.Success, res.Status);
+        Assert.NotNull(res.Response);
+        var created = await db.HeadsDbSet.FirstAsync(h => h.Id == res.Response!.Id);
+        Assert.StartsWith("TX", created.UserId);
+        Assert.True(created.UserId!.Length >= 6); // TX1000+ once 3-digit codes are full
+    }
+
+    [Fact]
+    public async Task LookupHeadsAsync_OrdersNewestFirst_AndMatchesByUserIdPastFirstThousand()
+    {
+        await using var db = CreateInMemoryDb();
+        for (long i = 1; i <= 1050; i++)
+        {
+            db.HeadsDbSet.Add(new Head
+            {
+                Id = i,
+                CreatedBy = 10,
+                UserId = $"TX{10000 + i}",
+                Type = "customer",
+                FirstName = i == 1050 ? "Newest" : $"Customer{i}",
+                LastName = i == 1050 ? "Traveler" : "Demo",
+                MobileNo = $"+973000{i:D5}",
+                Email = $"cust{i}@example.com",
+                Nationality = "Bahraini",
+                Address = "Manama",
+                Status = "active"
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var service = new TexasPortal.Application.Sales.Queries.SalesReadService(db, null!, null!, null!, null!);
+
+        // Empty search returns newest heads first (Id DESC)
+        var initial = await service.LookupHeadsAsync(10, null, limit: 10, type: "customer");
+        Assert.Equal(10, initial.Count);
+        Assert.Equal(1050L, initial[0].Id);
+
+        // Searching by UserId code or oldest record (#1 beyond top 1000) still finds it
+        var byCode = await service.LookupHeadsAsync(10, "TX10001", limit: 20, type: "customer");
+        Assert.Single(byCode);
+        Assert.Equal(1L, byCode[0].Id);
+    }
 }
