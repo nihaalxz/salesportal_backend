@@ -3,10 +3,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using QuestPDF.Fluent;
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using TexasPortal.Application.Persistence;
 using TexasPortal.Application.Sales;
+using TexasPortal.Application.Sales.Ocr;
 using TexasPortal.Application.Sales.Queries;
 using TexasPortal.Application.Sales.Receipts;
 using TexasPortal.Contracts.Common;
@@ -15,8 +17,10 @@ using TexasPortal.Contracts.Sales.Dashboard;
 using TexasPortal.Contracts.Sales.Heads;
 using TexasPortal.Contracts.Sales.Leads;
 using TexasPortal.Contracts.Sales.Notifications;
+using TexasPortal.Contracts.Sales.Ocr;
 using TexasPortal.Contracts.Sales.Receipts;
 using TexasPortal.Domain.Entities;
+using TexasPortal.Infrastructure.Services.Ocr;
 
 namespace TexasPortal.Api.Controllers.Sales;
 
@@ -3253,6 +3257,104 @@ public sealed class InternalOperationsController : ControllerBase
 
         await _db.SaveChangesAsync(ct);
         return Ok(applicant);
+    }
+
+    /// <summary>Runs Passport OCR on the applicant's existing uploaded PassportCopy image/PDF.</summary>
+    [HttpPost("sales-visa/applicants/{applicantId:long}/scan-passport")]
+    [ProducesResponseType(typeof(PassportOcrResultDto), 200)]
+    [ProducesResponseType(400), ProducesResponseType(404), ProducesResponseType(503)]
+    public async Task<IActionResult> ScanApplicantPassport([FromRoute] long applicantId, CancellationToken ct)
+    {
+        var applicant = await _db.SalesVisaApplicants
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == applicantId, ct);
+        if (applicant == null)
+        {
+            return NotFound(new { message = "Applicant not found." });
+        }
+
+        if (string.IsNullOrWhiteSpace(applicant.PassportCopy))
+        {
+            return BadRequest(new { message = "No passport copy has been uploaded for this applicant." });
+        }
+
+        var ocrService = HttpContext.RequestServices.GetService<IPassportOcrService>();
+        if (ocrService == null)
+        {
+            return StatusCode(503, new { message = "Passport OCR service is not configured." });
+        }
+
+        var rawPath = applicant.PassportCopy.Trim();
+        if (Uri.TryCreate(rawPath, UriKind.Absolute, out var absoluteUri))
+        {
+            rawPath = absoluteUri.AbsolutePath;
+        }
+
+        var env = HttpContext.RequestServices.GetService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>();
+        var webRoot = string.IsNullOrWhiteSpace(env?.WebRootPath)
+            ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+            : env.WebRootPath;
+        var uploadsRoot = Path.GetFullPath(Path.Combine(webRoot, "uploads"));
+
+        var trimmed = rawPath.TrimStart('/', '\\').Replace('/', Path.DirectorySeparatorChar);
+        var candidate = trimmed.StartsWith("uploads" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(webRoot, trimmed)
+            : Path.Combine(uploadsRoot, trimmed);
+        var fullPath = Path.GetFullPath(candidate);
+
+        var normalizedUploadsRoot = uploadsRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? uploadsRoot
+            : uploadsRoot + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(normalizedUploadsRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "Invalid passport file path." });
+        }
+
+        if (!System.IO.File.Exists(fullPath))
+        {
+            return NotFound(new { message = "Uploaded passport file could not be found on the server." });
+        }
+
+        var ext = Path.GetExtension(fullPath).ToLowerInvariant();
+        var contentType = ext switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            ".pdf" => "application/pdf",
+            _ => string.Empty
+        };
+
+        if (string.IsNullOrEmpty(contentType))
+        {
+            return BadRequest(new { message = "Unsupported uploaded passport file format. Expected JPG, PNG, WEBP, or PDF." });
+        }
+
+        var fileInfo = new FileInfo(fullPath);
+        if (fileInfo.Length <= 0 || fileInfo.Length > 15 * 1024 * 1024)
+        {
+            return BadRequest(new { message = "Uploaded passport file is empty or exceeds the 15 MB scan limit." });
+        }
+
+        var bytes = await System.IO.File.ReadAllBytesAsync(fullPath, ct);
+
+        try
+        {
+            var result = await ocrService.ExtractPassportAsync(bytes, Path.GetFileName(fullPath), contentType, ct);
+            return Ok(result);
+        }
+        catch (PassportOcrTransientException ex)
+        {
+            return StatusCode(503, new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     [HttpGet("notification-email-logs")]

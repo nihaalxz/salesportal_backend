@@ -227,4 +227,61 @@ public class InternalOperationsTests : IClassFixture<SalesApiTestFactory>, IAsyn
         Assert.NotNull(details);
         Assert.Equal("Switzerland", details.Country);
     }
+
+    [Fact]
+    public async Task ScanApplicantPassport_EnforcesApiKey_AndValidatesApplicantFile()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SalesPortalDbContext>();
+        var noCopyApp = new SalesVisaApplicant
+        {
+            SalesVisaApplicationId = _visaId,
+            Prefix = "Mr.",
+            FName = "NoFile",
+            LName = "Applicant",
+            ContactNo = "973000001",
+            EmailId = "nofile@example.com",
+            PassportNo = "NF12345",
+            Nationality = "Indian",
+            Dob = new DateTime(1990, 1, 1),
+            PassportCopy = null,
+            PaymentMethod = "cash",
+            PaymentStatus = "paid",
+            GovtFeeStatus = "pending"
+        };
+        var traversalApp = new SalesVisaApplicant
+        {
+            SalesVisaApplicationId = _visaId,
+            Prefix = "Mr.",
+            FName = "BadPath",
+            LName = "Applicant",
+            ContactNo = "973000002",
+            EmailId = "badpath@example.com",
+            PassportNo = "BP12345",
+            Nationality = "Indian",
+            Dob = new DateTime(1990, 1, 1),
+            PassportCopy = "/uploads/../../appsettings.json",
+            PaymentMethod = "cash",
+            PaymentStatus = "paid",
+            GovtFeeStatus = "pending"
+        };
+        db.Set<SalesVisaApplicant>().AddRange(noCopyApp, traversalApp);
+        await db.SaveChangesAsync();
+
+        // Missing API key -> 401
+        var unauthRes = await _client.PostAsync($"/api/internal/operations/sales-visa/applicants/{noCopyApp.Id}/scan-passport", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthRes.StatusCode);
+
+        // No PassportCopy -> 400
+        var reqNoFile = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/operations/sales-visa/applicants/{noCopyApp.Id}/scan-passport");
+        reqNoFile.Headers.Add("X-OPS-KEY", "tx_ops_secure_888");
+        var resNoFile = await _client.SendAsync(reqNoFile);
+        Assert.Equal(HttpStatusCode.BadRequest, resNoFile.StatusCode);
+
+        // Traversal path -> 400
+        var reqTraversal = new HttpRequestMessage(HttpMethod.Post, $"/api/internal/operations/sales-visa/applicants/{traversalApp.Id}/scan-passport");
+        reqTraversal.Headers.Add("X-OPS-KEY", "tx_ops_secure_888");
+        var resTraversal = await _client.SendAsync(reqTraversal);
+        Assert.Equal(HttpStatusCode.BadRequest, resTraversal.StatusCode);
+    }
 }
