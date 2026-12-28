@@ -2217,7 +2217,7 @@ public sealed class InternalOperationsController : ControllerBase
                 await _db.SaveChangesAsync(ct);
 
                 var totalCost = await _db.HolidayPackageGovtFees
-                    .Where(g => g.HolidayPackageId == request.EntityId)
+                    .Where(g => g.HolidayPackageId == request.EntityId && g.Status != "cancelled")
                     .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m;
 
                 booking.ExpectedSupplierCost = totalCost;
@@ -2292,7 +2292,7 @@ public sealed class InternalOperationsController : ControllerBase
                 await _db.SaveChangesAsync(ct);
 
                 var totalCost = await _db.SalesVisaGovtFees
-                    .Where(g => g.SalesVisaApplicantId == firstApplicantId)
+                    .Where(g => g.SalesVisaApplicantId == firstApplicantId && g.Status != "cancelled")
                     .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m;
 
                 visaApp.ExpectedSupplierCost = totalCost;
@@ -2369,7 +2369,7 @@ public sealed class InternalOperationsController : ControllerBase
                 await _db.SaveChangesAsync(ct);
 
                 var totalCost = await _db.VfsAppointmentGovtFees
-                    .Where(g => g.VfsAppointmentId == request.EntityId)
+                    .Where(g => g.VfsAppointmentId == request.EntityId && g.Status != "cancelled")
                     .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m;
 
                 booking.ExpectedSupplierCost = totalCost;
@@ -3468,4 +3468,195 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(PagedResponse<NotificationEmailLogResponse>.Create(items, totalCount, page, pageSize));
     }
 
+    [HttpPost("supplier-payment-cancelled/{paymentId:long}")]
+    public async Task<IActionResult> MarkSupplierPaymentCancelled(
+        long paymentId,
+        [FromBody] SupplierPaymentCancelledSyncRequest? request,
+        CancellationToken ct = default)
+    {
+        if (paymentId <= 0)
+            return BadRequest(new { message = "Valid paymentId is required." });
+
+        var updatedCount = 0;
+
+        // 1. Visa Govt Fees linked to this Accounts Payment ID
+        var visaFees = await _db.SalesVisaGovtFees
+            .Include(g => g.SalesVisaApplicant)
+                .ThenInclude(a => a.SalesVisaApplication)
+                    .ThenInclude(v => v.Applicants)
+            .Where(g => g.AccountsPaymentId == paymentId)
+            .ToListAsync(ct);
+
+        if (visaFees.Count > 0)
+        {
+            var touchedVisaIds = new HashSet<long>();
+            foreach (var fee in visaFees)
+            {
+                fee.Status = "cancelled";
+                fee.AccountsPaymentId = null;
+                fee.UpdatedAt = DateTime.UtcNow;
+                updatedCount++;
+
+                if (fee.SalesVisaApplicant?.SalesVisaApplicationId is long vId)
+                {
+                    touchedVisaIds.Add(vId);
+                }
+
+                var links = await _db.GovtFeePaymentLinks
+                    .Where(l => l.FeeTable == "sales_visa_govt_fees" && l.RowKey == fee.RowKey && l.AccountsPaymentId == paymentId && l.SupersededAt == null)
+                    .ToListAsync(ct);
+                foreach (var link in links)
+                {
+                    link.SupersededAt = DateTime.UtcNow;
+                    link.SupersededReason = string.IsNullOrWhiteSpace(request?.Reason)
+                        ? $"Supplier payment {paymentId} cancelled"
+                        : $"Supplier payment {paymentId} cancelled: {request.Reason.Trim()}";
+                }
+            }
+
+            await _db.SaveChangesAsync(ct);
+
+            foreach (var vId in touchedVisaIds)
+            {
+                var app = await _db.SalesVisaApplications
+                    .Include(v => v.Applicants)
+                    .FirstOrDefaultAsync(v => v.Id == vId, ct);
+                if (app != null)
+                {
+                    var applicantIds = app.Applicants.Select(a => a.Id).ToList();
+                    var totalCost = applicantIds.Count > 0
+                        ? await _db.SalesVisaGovtFees
+                            .Where(g => applicantIds.Contains(g.SalesVisaApplicantId) && g.Status != "cancelled")
+                            .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m
+                        : 0m;
+                    app.ExpectedSupplierCost = totalCost;
+                    if (!string.Equals(app.ProcessingStatus, "rejected", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(app.ProcessingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        app.Profit = app.PayableAmount - totalCost;
+                    }
+                    foreach (var applicant in app.Applicants)
+                    {
+                        applicant.ExpectedSupplierCost = totalCost / Math.Max(1, app.Applicants.Count);
+                        applicant.Profit = applicant.PayableAmount - applicant.ExpectedSupplierCost;
+                    }
+                    app.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+
+        // 2. VFS Govt Fees linked to this Accounts Payment ID
+        var vfsFees = await _db.VfsAppointmentGovtFees
+            .Where(g => g.AccountsPaymentId == paymentId)
+            .ToListAsync(ct);
+
+        if (vfsFees.Count > 0)
+        {
+            var touchedVfsIds = new HashSet<long>();
+            foreach (var fee in vfsFees)
+            {
+                fee.Status = "cancelled";
+                fee.AccountsPaymentId = null;
+                fee.UpdatedAt = DateTime.UtcNow;
+                updatedCount++;
+                touchedVfsIds.Add(fee.VfsAppointmentId);
+
+                var links = await _db.GovtFeePaymentLinks
+                    .Where(l => l.FeeTable == "vfs_appointment_govt_fees" && l.RowKey == fee.RowKey && l.AccountsPaymentId == paymentId && l.SupersededAt == null)
+                    .ToListAsync(ct);
+                foreach (var link in links)
+                {
+                    link.SupersededAt = DateTime.UtcNow;
+                    link.SupersededReason = $"Supplier payment {paymentId} cancelled";
+                }
+            }
+
+            await _db.SaveChangesAsync(ct);
+
+            foreach (var vfsId in touchedVfsIds)
+            {
+                var booking = await _db.VfsAppointments.FirstOrDefaultAsync(x => x.Id == vfsId, ct);
+                if (booking != null)
+                {
+                    var totalCost = await _db.VfsAppointmentGovtFees
+                        .Where(g => g.VfsAppointmentId == vfsId && g.Status != "cancelled")
+                        .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m;
+                    booking.ExpectedSupplierCost = totalCost;
+                    booking.Profit = booking.PayableAmount - totalCost;
+                    booking.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+
+        // 3. Holiday Package Govt Fees linked to this Accounts Payment ID
+        var holidayFees = await _db.HolidayPackageGovtFees
+            .Where(g => g.AccountsPaymentId == paymentId)
+            .ToListAsync(ct);
+
+        if (holidayFees.Count > 0)
+        {
+            var touchedHolidayIds = new HashSet<long>();
+            foreach (var fee in holidayFees)
+            {
+                fee.Status = "cancelled";
+                fee.AccountsPaymentId = null;
+                fee.UpdatedAt = DateTime.UtcNow;
+                updatedCount++;
+                touchedHolidayIds.Add(fee.HolidayPackageId);
+
+                var links = await _db.GovtFeePaymentLinks
+                    .Where(l => l.FeeTable == "holiday_package_govt_fees" && l.RowKey == fee.RowKey && l.AccountsPaymentId == paymentId && l.SupersededAt == null)
+                    .ToListAsync(ct);
+                foreach (var link in links)
+                {
+                    link.SupersededAt = DateTime.UtcNow;
+                    link.SupersededReason = $"Supplier payment {paymentId} cancelled";
+                }
+            }
+
+            await _db.SaveChangesAsync(ct);
+
+            foreach (var holId in touchedHolidayIds)
+            {
+                var booking = await _db.HolidayPackages.FirstOrDefaultAsync(x => x.Id == holId, ct);
+                if (booking != null)
+                {
+                    var totalCost = await _db.HolidayPackageGovtFees
+                        .Where(g => g.HolidayPackageId == holId && g.Status != "cancelled")
+                        .SumAsync(g => (decimal?)g.Amount, ct) ?? 0m;
+                    booking.ExpectedSupplierCost = totalCost;
+                    booking.Profit = booking.PayableAmount - totalCost;
+                    booking.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+
+        // 4. Refresh Salesman Profit record if booking reference was supplied
+        if (!string.IsNullOrWhiteSpace(request?.ServiceType) && !string.IsNullOrWhiteSpace(request?.ExternalReference))
+        {
+            try
+            {
+                var profitService = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Profit.ISalesmanProfitService>();
+                if (profitService != null)
+                {
+                    await profitService.FinalizeOrUpdateProfitAsync(request.ServiceType, request.ExternalReference, ct);
+                }
+            }
+            catch
+            {
+                // Profit refresh endpoint also runs right after cancellation approval
+            }
+        }
+
+        return Ok(new { paymentId, updatedFeeRows = updatedCount });
+    }
+
 }
+
+public sealed record SupplierPaymentCancelledSyncRequest(
+    string? ServiceType = null,
+    string? ExternalReference = null,
+    string? Reason = null);
