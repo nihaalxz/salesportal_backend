@@ -19,6 +19,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\texas-logo.png" />
+    <EmbeddedResource Include="..\TexasPortal.Api\Fonts\Roboto-Regular.ttf" Link="Assets\Fonts\Roboto-Regular.ttf" />
+    <EmbeddedResource Include="..\TexasPortal.Api\Fonts\Roboto-Bold.ttf" Link="Assets\Fonts\Roboto-Bold.ttf" />
+    <EmbeddedResource Include="..\TexasPortal.Api\Fonts\Roboto-Italic.ttf" Link="Assets\Fonts\Roboto-Italic.ttf" />
   </ItemGroup>
 
   <PropertyGroup>

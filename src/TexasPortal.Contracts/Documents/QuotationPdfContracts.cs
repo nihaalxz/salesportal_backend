@@ -8,7 +8,10 @@ public sealed record QuotationPdfItemRequest(
     string Description,
     int Quantity,
     decimal UnitPrice,
-    decimal TotalAmount
+    decimal TotalAmount,
+    decimal? DiscountAmount = null,
+    string? DiscountLabel = null,
+    decimal? VatPercent = null
 );
 
 public sealed record QuotationPdfRequest(
@@ -22,5 +25,15 @@ public sealed record QuotationPdfRequest(
     string? CustomerEmail,
     string? SalesmanName,
     string? RemarksNote,
-    List<QuotationPdfItemRequest> Items
+    List<QuotationPdfItemRequest> Items,
+    string? AmountInWords = null,
+    string? TermsAndConditions = null,
+    decimal? SubTotal = null,
+    decimal? TotalDiscount = null,
+    decimal? VatAmount = null,
+    decimal? YouSaved = null,
+    string? PayToBankName = null,
+    string? PayToAccountNo = null,
+    string? PayToAccountHolder = null,
+    bool RequiresAuthorizedSignatory = false
 );

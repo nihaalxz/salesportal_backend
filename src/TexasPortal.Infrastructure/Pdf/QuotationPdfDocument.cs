@@ -1,6 +1,8 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
@@ -13,300 +15,761 @@ public class QuotationPdfDocument : IDocument
     private readonly QuotationPdfRequest _request;
     private readonly string? _webRootPath;
 
+    // Palette (exact Texas brand tokens)
     private const string PrimaryColor = "#573C97";
-    private const string DarkTextColor = "#0f172a";
-    private const string MutedTextColor = "#64748b";
-    private const string BorderColor = "#cbd5e1";
-    private const string LightBgColor = "#f8fafc";
+    private const string HeadingTextColor = "#111827";
+    private const string DarkTextColor = "#0F172A";
+    private const string SecondaryTextColor = "#334155";
+    private const string MutedTextColor = "#64748B";
+    private const string RuleColor = "#94A3B8";
 
+    // Fixed Texas identity strings (preserved verbatim)
     private const string CompanyName = "TEXAS TRAVEL AND TOURISM W.L.L";
-    private const string OfficeDetails = "SHOP NO. 82 , BUILDING 363, ROAD 1705, BLOCK 317, DIPLOMATIC AREA";
-    private const string CrAndPhone = "CR: 148457, Tel: +973 77990010";
-    private const string ContactDetails = "info@texastravelsbh.com | www.texastravelsbh.com";
+    private const string AddressLine1 = "CR: 148457, SHOP NO. 82, BUILDING 363, ROAD 1705,";
+    private const string AddressLine2 = "BLOCK 317, DIPLOMATIC AREA";
+    private const string TelephoneLine = "Tel: +973 77990010";
+    private const string ContactLine = "info@texastravelsbh.com | www.texastravelsbh.com";
+
+    // Page geometry (US Letter portrait: 612 x 792 pt)
+    private const float MarginLeft = 34.44f;
+    private const float MarginRight = 33.00f;
+    private const float MarginTop = 25.63f;
+    private const float MarginBottom = 21.00f;
+
+    // Table & closing region column geometry (544.56 pt usable width)
+    private const float CellInsetX = 3.50f;
+    private const float ColIndexWidth = 25.86f;
+    private const float ColQtyBaseWidth = 61.40f;
+    private const float ColPriceBaseWidth = 73.10f;
+    private const float ColDiscountWidth = 78.50f;
+    private const float ColVatWidth = 51.10f;
+    private const float ColAmountBaseWidth = 76.40f;
+    private const float ClosingLeftWidth = 313.32f;
+    private const float ClosingGapWidth = 26.88f;
+    private const float ClosingRightWidth = 204.36f;
 
     public QuotationPdfDocument(QuotationPdfRequest request, string? webRootPath = null)
     {
-        _request = request;
+        _request = request ?? throw new ArgumentNullException(nameof(request));
         _webRootPath = webRootPath;
+        PdfFontRegistrar.EnsureRegistered();
     }
 
     public DocumentMetadata GetMetadata() => DocumentMetadata.Default;
 
     public void Compose(IDocumentContainer container)
     {
-        container
-            .Page(page =>
+        container.Page(page =>
+        {
+            page.Size(PageSizes.Letter);
+            page.MarginLeft(MarginLeft);
+            page.MarginRight(MarginRight);
+            page.MarginTop(MarginTop);
+            page.MarginBottom(MarginBottom);
+            page.PageColor(Colors.White);
+            page.DefaultTextStyle(x => x
+                .FontSize(10.65f)
+                .FontColor(DarkTextColor)
+                .FontFamily("Roboto"));
+
+            page.Background()
+                .PaddingLeft(20.00f)
+                .PaddingRight(20.00f)
+                .PaddingTop(18.00f)
+                .PaddingBottom(14.00f)
+                .Border(0.90f)
+                .BorderColor(RuleColor);
+
+            page.Content().Column(col =>
             {
-                page.Size(PageSizes.A4);
-                page.Margin(24);
-                page.PageColor(Colors.White);
-                page.DefaultTextStyle(x => x.FontSize(8.5f).FontColor(DarkTextColor).FontFamily("Roboto"));
-
-                page.Content().Column(col =>
-                {
-                    col.Item().Element(ComposeHeader);
-                    col.Item().PaddingTop(10).Element(ComposeCustomerAndMeta);
-                    col.Item().PaddingTop(12).Element(ComposeTable);
-                    col.Item().PaddingTop(12).Element(ComposeTotalsAndNotes);
-                    col.Item().PaddingTop(24).Element(ComposeSignatures);
-                });
-
-                page.Footer().PaddingTop(8).Element(ComposeFooter);
+                col.Item().Element(ComposeHeader);
+                col.Item().PaddingTop(10.7f).Element(ComposeTitle);
+                col.Item().PaddingTop(20.7f).Element(ComposeCustomerAndDetails);
+                col.Item().PaddingTop(5.9f).Element(ComposeItemsAndTotals);
+                col.Item().PaddingTop(15.5f).Element(ComposeLowerSection);
             });
+
+            page.Footer().Element(ComposeFooter);
+        });
     }
 
     private void ComposeHeader(IContainer container)
     {
+        byte[]? logoBytes = ResolveLogoBytes();
+
+        container.Column(outer =>
+        {
+            outer.Item().Row(row =>
+            {
+                row.RelativeItem()
+                    .PaddingTop(10.67f)
+                    .PaddingLeft(4.56f)
+                    .PaddingRight(12f)
+                    .Column(compCol =>
+                    {
+                        compCol.Item()
+                            .Text(CompanyName)
+                            .Bold()
+                            .FontSize(16.00f)
+                            .LineHeight(1.0f)
+                            .FontColor(HeadingTextColor);
+
+                        compCol.Item()
+                            .PaddingTop(5.2f)
+                            .Text(AddressLine1)
+                            .FontSize(9.95f)
+                            .LineHeight(1.1f)
+                            .FontColor(SecondaryTextColor);
+
+                        compCol.Item()
+                            .PaddingTop(1.9f)
+                            .Text(AddressLine2)
+                            .FontSize(9.95f)
+                            .LineHeight(1.1f)
+                            .FontColor(SecondaryTextColor);
+
+                        compCol.Item()
+                            .PaddingTop(3.9f)
+                            .Text(TelephoneLine)
+                            .FontSize(9.95f)
+                            .LineHeight(1.1f)
+                            .FontColor(SecondaryTextColor);
+
+                        compCol.Item()
+                            .PaddingTop(4.6f)
+                            .Text(ContactLine)
+                            .FontSize(9.95f)
+                            .LineHeight(1.1f)
+                            .FontColor(SecondaryTextColor);
+                    });
+
+                if (logoBytes != null && logoBytes.Length > 0)
+                {
+                    row.ConstantItem(162f)
+                        .AlignTop()
+                        .Image(logoBytes)
+                        .FitWidth();
+
+                    row.ConstantItem(8.82f);
+                }
+            });
+
+            outer.Item()
+                .PaddingTop(1.08f)
+                .Height(0.84f)
+                .Background(PrimaryColor);
+        });
+    }
+
+    private void ComposeTitle(IContainer container)
+    {
+        container.AlignCenter()
+            .Text("Quotation")
+            .Bold()
+            .FontSize(17.85f)
+            .LineHeight(1.0f)
+            .FontColor(PrimaryColor);
+    }
+
+    private void ComposeCustomerAndDetails(IContainer container)
+    {
+        var quotationNo = string.IsNullOrWhiteSpace(_request.QuotationNo)
+            ? "TXSQT" + (DateTime.UtcNow.Ticks % 100000).ToString("D5", CultureInfo.InvariantCulture)
+            : _request.QuotationNo.Trim();
+        var issueDate = (_request.QuotationDate ?? DateTime.UtcNow).ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+
+        var customerName = string.IsNullOrWhiteSpace(_request.CustomerName)
+            ? "Valued Client"
+            : _request.CustomerName.Trim().ToUpperInvariant();
+
+        var segment = string.Equals(_request.ClientType, "agent", StringComparison.OrdinalIgnoreCase)
+            ? "Agent"
+            : "Customer";
+
+        var hasContact = !string.IsNullOrWhiteSpace(_request.CustomerContact);
+        var hasEmail = !string.IsNullOrWhiteSpace(_request.CustomerEmail);
+
+        container.PaddingLeft(3.51f).PaddingRight(CellInsetX).Row(row =>
+        {
+            row.RelativeItem(1.15f).Column(leftCol =>
+            {
+                leftCol.Item()
+                    .Text("Quotation For")
+                    .Bold()
+                    .FontSize(10.65f)
+                    .LineHeight(1.0f)
+                    .FontColor(HeadingTextColor);
+
+                leftCol.Item()
+                    .PaddingTop(9.38f)
+                    .Text(customerName)
+                    .Bold()
+                    .FontSize(10.65f)
+                    .LineHeight(1.15f)
+                    .FontColor(HeadingTextColor);
+
+                if (hasContact)
+                {
+                    leftCol.Item()
+                        .PaddingTop(9.38f)
+                        .Text($"Contact No. : {_request.CustomerContact!.Trim()}")
+                        .FontSize(10.65f)
+                        .LineHeight(1.15f)
+                        .FontColor(HeadingTextColor);
+
+                    leftCol.Item()
+                        .PaddingTop(6.5f)
+                        .Text($"Client Segment : {segment}")
+                        .FontSize(10.65f)
+                        .LineHeight(1.15f)
+                        .FontColor(HeadingTextColor);
+                }
+                else
+                {
+                    leftCol.Item()
+                        .PaddingTop(9.38f)
+                        .Text($"Client Segment : {segment}")
+                        .FontSize(10.65f)
+                        .LineHeight(1.15f)
+                        .FontColor(HeadingTextColor);
+                }
+
+                if (hasEmail)
+                {
+                    leftCol.Item()
+                        .PaddingTop(6.5f)
+                        .Text($"Email : {_request.CustomerEmail!.Trim()}")
+                        .FontSize(10.65f)
+                        .LineHeight(1.15f)
+                        .FontColor(HeadingTextColor);
+                }
+            });
+
+            row.ConstantItem(16f);
+
+            row.RelativeItem(0.95f).Column(rightCol =>
+            {
+                rightCol.Item()
+                    .AlignRight()
+                    .Text("Quotation Details")
+                    .Bold()
+                    .FontSize(10.65f)
+                    .LineHeight(1.0f)
+                    .FontColor(HeadingTextColor);
+
+                rightCol.Item()
+                    .PaddingTop(9.38f)
+                    .AlignRight()
+                    .Text($"Quotation No. : {quotationNo}")
+                    .FontSize(10.65f)
+                    .LineHeight(1.15f)
+                    .FontColor(HeadingTextColor);
+
+                rightCol.Item()
+                    .PaddingTop(9.38f)
+                    .AlignRight()
+                    .Text($"Date : {issueDate}")
+                    .FontSize(10.65f)
+                    .LineHeight(1.15f)
+                    .FontColor(HeadingTextColor);
+
+                if (_request.ValidUntil.HasValue)
+                {
+                    rightCol.Item()
+                        .PaddingTop(6.5f)
+                        .AlignRight()
+                        .Text($"Valid Until : {_request.ValidUntil.Value:dd-MM-yyyy}")
+                        .FontSize(10.65f)
+                        .LineHeight(1.15f)
+                        .FontColor(HeadingTextColor);
+                }
+            });
+        });
+    }
+
+    private sealed record NormalizedLineItem(
+        int Index,
+        string ServiceTitle,
+        List<string> DescriptionLines,
+        int Quantity,
+        decimal UnitPrice,
+        decimal LineAmount,
+        decimal? DiscountAmount,
+        string? DiscountLabel,
+        decimal? VatPercent);
+
+    private void ComposeItemsAndTotals(IContainer container)
+    {
+        var rawItems = _request.Items ?? new List<QuotationPdfItemRequest>();
+        var items = new List<NormalizedLineItem>(rawItems.Count);
+
+        for (int i = 0; i < rawItems.Count; i++)
+        {
+            var src = rawItems[i];
+            decimal lineAmt = src.TotalAmount > 0m || src.UnitPrice == 0m
+                ? src.TotalAmount
+                : src.UnitPrice * Math.Max(1, src.Quantity);
+
+            items.Add(new NormalizedLineItem(
+                Index: i + 1,
+                ServiceTitle: string.IsNullOrWhiteSpace(src.ServiceType) ? "SERVICE" : src.ServiceType.Trim().ToUpperInvariant(),
+                DescriptionLines: ParseDescriptionLines(src.Description),
+                Quantity: src.Quantity,
+                UnitPrice: src.UnitPrice,
+                LineAmount: lineAmt,
+                DiscountAmount: src.DiscountAmount,
+                DiscountLabel: src.DiscountLabel,
+                VatPercent: src.VatPercent));
+        }
+
+        bool showDiscountCol = items.Any(x => x.DiscountAmount.HasValue || !string.IsNullOrWhiteSpace(x.DiscountLabel));
+        bool showVatCol = items.Any(x => x.VatPercent.HasValue);
+
+        float qtyWidth = ColQtyBaseWidth;
+        float priceWidth = ColPriceBaseWidth;
+        float discountWidth = showDiscountCol ? ColDiscountWidth : 0f;
+        float vatWidth = showVatCol ? ColVatWidth : 0f;
+        float amountWidth = ColAmountBaseWidth + (showDiscountCol ? 0f : ColDiscountWidth) + (showVatCol ? 0f : ColVatWidth);
+
+        // Give long monetary figures breathing room from the flexible Item name column before wrapping
+        int maxPriceLen = items.Count > 0 ? items.Max(x => FormatMoney(x.UnitPrice).Length) : 10;
+        if (maxPriceLen > 12)
+        {
+            priceWidth += Math.Min(32f, (maxPriceLen - 12) * 5.2f);
+        }
+
+        if (showDiscountCol)
+        {
+            int maxDiscLen = items.Max(x => FormatDiscountCell(x).Length);
+            if (maxDiscLen > 13)
+            {
+                discountWidth += Math.Min(26f, (maxDiscLen - 13) * 4.5f);
+            }
+        }
+
+        if (showDiscountCol && showVatCol)
+        {
+            int maxAmtLen = items.Max(x => FormatMoney(x.LineAmount).Length);
+            if (maxAmtLen > 12)
+            {
+                amountWidth += Math.Min(30f, (maxAmtLen - 12) * 5.2f);
+            }
+        }
+
         container.Column(col =>
         {
-            // Left: Company Details, Right: Texas Logo (matches reference PDF header hierarchy)
-            col.Item().Row(row =>
+            col.Item().Table(table =>
             {
-                row.RelativeItem().Column(compCol =>
+                table.ColumnsDefinition(columns =>
                 {
-                    compCol.Item().Text(CompanyName).Bold().FontSize(13).FontColor("#111827");
-                    compCol.Item().PaddingTop(2).Text(OfficeDetails).FontSize(8f).FontColor("#334155");
-                    compCol.Item().PaddingTop(1).Text(CrAndPhone).FontSize(8.5f).FontColor("#334155");
-                    compCol.Item().PaddingTop(1).Text(ContactDetails).FontSize(8.5f).FontColor("#334155");
+                    columns.ConstantColumn(ColIndexWidth);
+                    columns.RelativeColumn();
+                    columns.ConstantColumn(qtyWidth);
+                    columns.ConstantColumn(priceWidth);
+                    if (showDiscountCol) columns.ConstantColumn(discountWidth);
+                    if (showVatCol) columns.ConstantColumn(vatWidth);
+                    columns.ConstantColumn(amountWidth);
                 });
 
-                row.ConstantItem(16);
-
-                row.ConstantItem(150).AlignRight().AlignMiddle().Column(logoCol =>
+                table.Header(header =>
                 {
-                    byte[]? logoBytes = ResolveLogoBytes();
-                    if (logoBytes != null && logoBytes.Length > 0)
+                    header.Cell().Element(HeaderCellStyle).PaddingLeft(3.51f).Text("#").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                    header.Cell().Element(HeaderCellStyle).PaddingLeft(CellInsetX).Text("Item name").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                    header.Cell().Element(HeaderCellStyle).PaddingRight(CellInsetX).AlignRight().Text("Quantity").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                    header.Cell().Element(HeaderCellStyle).PaddingRight(CellInsetX).AlignRight().Text("Price / Unit").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                    if (showDiscountCol)
                     {
-                        logoCol.Item().AlignRight().Width(145).Image(logoBytes);
+                        header.Cell().Element(HeaderCellStyle).PaddingRight(CellInsetX).AlignRight().Text("Discount").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
                     }
-                    else
+                    if (showVatCol)
                     {
-                        logoCol.Item().AlignRight().Text(CompanyName).Bold().FontSize(12).FontColor(PrimaryColor);
+                        header.Cell().Element(HeaderCellStyle).PaddingRight(CellInsetX).AlignRight().Text("VAT %").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
                     }
+                    header.Cell().Element(HeaderCellStyle).PaddingRight(CellInsetX).AlignRight().Text("Amount").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
                 });
+
+                uint colSpan = 5u + (showDiscountCol ? 1u : 0u) + (showVatCol ? 1u : 0u);
+
+                foreach (var item in items)
+                {
+                    var hasDesc = item.DescriptionLines.Count > 0;
+
+                    table.Cell().ColumnSpan(colSpan).ShowEntire().Background(Colors.White).Row(itemRow =>
+                    {
+                        itemRow.ConstantItem(ColIndexWidth).PaddingVertical(4.5f).PaddingLeft(3.51f).AlignMiddle()
+                            .Text(item.Index.ToString(CultureInfo.InvariantCulture))
+                            .FontSize(10.65f)
+                            .LineHeight(1.0f)
+                            .FontColor(DarkTextColor);
+
+                        itemRow.RelativeItem().PaddingTop(4.5f).PaddingBottom(4.5f).PaddingLeft(CellInsetX).PaddingRight(6f).AlignMiddle()
+                            .Column(nameCol =>
+                            {
+                                nameCol.Item()
+                                    .Text(item.ServiceTitle)
+                                    .Bold()
+                                    .FontSize(10.65f)
+                                    .LineHeight(1.1f)
+                                    .FontColor(DarkTextColor);
+
+                                if (hasDesc)
+                                {
+                                    for (int idx = 0; idx < item.DescriptionLines.Count; idx++)
+                                    {
+                                        var line = item.DescriptionLines[idx];
+                                        var isSection = IsSectionHeading(line);
+                                        float topPad = idx == 0 ? 3.5f : (isSection ? 4.5f : 1.5f);
+
+                                        var descText = nameCol.Item()
+                                            .PaddingTop(topPad)
+                                            .Text(line)
+                                            .FontSize(8.55f)
+                                            .LineHeight(1.28f);
+
+                                        if (isSection)
+                                        {
+                                            descText.SemiBold().FontColor(DarkTextColor);
+                                        }
+                                        else
+                                        {
+                                            descText.FontColor(SecondaryTextColor);
+                                        }
+                                    }
+                                }
+                            });
+
+                        itemRow.ConstantItem(qtyWidth).PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                            .Text(item.Quantity.ToString(CultureInfo.InvariantCulture))
+                            .FontSize(10.65f)
+                            .LineHeight(1.0f)
+                            .FontColor(DarkTextColor);
+
+                        itemRow.ConstantItem(priceWidth).PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                            .Text(FormatMoney(item.UnitPrice))
+                            .FontSize(10.65f)
+                            .LineHeight(1.0f)
+                            .FontColor(DarkTextColor);
+
+                        if (showDiscountCol)
+                        {
+                            itemRow.ConstantItem(discountWidth).PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                                .Text(FormatDiscountCell(item))
+                                .FontSize(10.65f)
+                                .LineHeight(1.15f)
+                                .FontColor(DarkTextColor);
+                        }
+
+                        if (showVatCol)
+                        {
+                            string vatText = item.VatPercent.HasValue
+                                ? $"{item.VatPercent.Value:0.##}%"
+                                : "—";
+                            itemRow.ConstantItem(vatWidth).PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                                .Text(vatText)
+                                .FontSize(10.65f)
+                                .LineHeight(1.0f)
+                                .FontColor(DarkTextColor);
+                        }
+
+                        itemRow.ConstantItem(amountWidth).PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                            .Text(FormatMoney(item.LineAmount))
+                            .FontSize(10.65f)
+                            .LineHeight(1.0f)
+                            .FontColor(DarkTextColor);
+                    });
+                }
             });
 
-            col.Item().PaddingTop(10).PaddingBottom(8).LineHorizontal(1.5f).LineColor(PrimaryColor);
+            // Table Total Row placed once after table (never in repeating table footer)
+            int totalQty = items.Sum(x => x.Quantity);
+            decimal totalDiscountSum = items.Sum(x => x.DiscountAmount ?? 0m);
+            decimal linesSum = items.Sum(x => x.LineAmount);
 
-            // Document Title
-            col.Item().PaddingTop(4).AlignCenter().Column(titleCol =>
+            col.Item().ShowEntire().Column(totalBlock =>
             {
-                titleCol.Item().AlignCenter().Text("QUOTATION").Bold().FontSize(15f).FontColor(PrimaryColor);
-                titleCol.Item().AlignCenter().PaddingTop(2).Text("OFFICIAL PRICE ESTIMATE").Bold().FontSize(9f).FontColor(MutedTextColor);
+                totalBlock.Item().Height(0.84f).Background(RuleColor);
+
+                totalBlock.Item().MinHeight(20.04f).Table(totRow =>
+                {
+                    totRow.ColumnsDefinition(columns =>
+                    {
+                        columns.ConstantColumn(ColIndexWidth);
+                        columns.RelativeColumn();
+                        columns.ConstantColumn(qtyWidth);
+                        columns.ConstantColumn(priceWidth);
+                        if (showDiscountCol) columns.ConstantColumn(discountWidth);
+                        if (showVatCol) columns.ConstantColumn(vatWidth);
+                        columns.ConstantColumn(amountWidth);
+                    });
+
+                    totRow.Cell().PaddingVertical(4.5f).Text(string.Empty);
+                    totRow.Cell().PaddingVertical(4.5f).PaddingLeft(CellInsetX).AlignMiddle()
+                        .Text("Total")
+                        .Bold()
+                        .FontSize(10.65f)
+                        .LineHeight(1.0f)
+                        .FontColor(DarkTextColor);
+                    totRow.Cell().PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                        .Text(totalQty.ToString(CultureInfo.InvariantCulture))
+                        .Bold()
+                        .FontSize(10.65f)
+                        .LineHeight(1.0f)
+                        .FontColor(DarkTextColor);
+                    totRow.Cell().PaddingVertical(4.5f).Text(string.Empty);
+                    if (showDiscountCol)
+                    {
+                        totRow.Cell().PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                            .Text(FormatMoney(totalDiscountSum))
+                            .Bold()
+                            .FontSize(10.65f)
+                            .LineHeight(1.0f)
+                            .FontColor(DarkTextColor);
+                    }
+                    if (showVatCol)
+                    {
+                        totRow.Cell().PaddingVertical(4.5f).Text(string.Empty);
+                    }
+                    totRow.Cell().PaddingVertical(4.5f).PaddingRight(CellInsetX).AlignMiddle().AlignRight()
+                        .Text(FormatMoney(linesSum))
+                        .Bold()
+                        .FontSize(10.65f)
+                        .LineHeight(1.0f)
+                        .FontColor(DarkTextColor);
+                });
+
+                totalBlock.Item().Height(0.84f).Background(RuleColor);
             });
         });
+
+        static IContainer HeaderCellStyle(IContainer cell) =>
+            cell.Background(PrimaryColor).MinHeight(21.05f).AlignMiddle();
     }
 
-    private void ComposeCustomerAndMeta(IContainer container)
+    private void ComposeLowerSection(IContainer container)
     {
+        var rawItems = _request.Items ?? new List<QuotationPdfItemRequest>();
+        decimal linesSum = rawItems.Sum(x => x.TotalAmount > 0m || x.UnitPrice == 0m
+            ? x.TotalAmount
+            : x.UnitPrice * Math.Max(1, x.Quantity));
+
+        decimal itemsDiscountSum = rawItems.Sum(x => x.DiscountAmount ?? 0m);
+        decimal effectiveDiscount = _request.TotalDiscount ?? itemsDiscountSum;
+        decimal effectiveVat = _request.VatAmount ?? 0m;
+        decimal subTotal = _request.SubTotal ?? (effectiveDiscount > 0m && _request.TotalDiscount.HasValue
+            ? linesSum + effectiveDiscount
+            : (itemsDiscountSum > 0m ? rawItems.Sum(x => x.UnitPrice * Math.Max(1, x.Quantity)) : linesSum));
+        decimal netTotal = _request.SubTotal.HasValue || _request.TotalDiscount.HasValue || _request.VatAmount.HasValue
+            ? Math.Max(0m, subTotal - effectiveDiscount + effectiveVat)
+            : linesSum;
+
+        var hasAmountInWords = !string.IsNullOrWhiteSpace(_request.AmountInWords);
+        var termsLines = ParseTermsLines(_request.TermsAndConditions, _request.RemarksNote);
+        var hasPayTo = !string.IsNullOrWhiteSpace(_request.PayToBankName) ||
+                         !string.IsNullOrWhiteSpace(_request.PayToAccountNo) ||
+                         !string.IsNullOrWhiteSpace(_request.PayToAccountHolder);
+
         container.Row(row =>
         {
-            // Left: Client / Recipient Info (borderless reference layout)
-            row.RelativeItem(1.2f).Column(clientCol =>
+            row.ConstantItem(ClosingLeftWidth).Column(leftCol =>
             {
-                clientCol.Item().Text("QUOTATION TO:").Bold().FontSize(8.5f).FontColor("#111827");
-                clientCol.Item().PaddingTop(3).Text(string.IsNullOrWhiteSpace(_request.CustomerName) ? "Valued Client" : _request.CustomerName.ToUpper()).Bold().FontSize(10.5f).FontColor(DarkTextColor);
+                bool firstBlock = true;
 
-                clientCol.Item().PaddingTop(3).Text(t =>
+                if (hasAmountInWords)
                 {
-                    t.Span("Client Segment: ").FontSize(8.5f).FontColor("#475569");
-                    t.Span(string.Equals(_request.ClientType, "agent", StringComparison.OrdinalIgnoreCase) ? "Agent" : "Customer").Bold().FontSize(8.5f).FontColor(DarkTextColor);
+                    leftCol.Item().Text("Quotation Amount In Words").Bold().FontSize(10.30f).FontColor(DarkTextColor);
+                    leftCol.Item().PaddingTop(3f).Text(_request.AmountInWords!.Trim()).FontSize(9.50f).LineHeight(1.18f).FontColor(DarkTextColor);
+                    firstBlock = false;
+                }
+
+                if (termsLines.Count > 0)
+                {
+                    leftCol.Item().PaddingTop(firstBlock ? 0f : 7.5f).Text("Terms and Conditions").Bold().FontSize(10.30f).FontColor(DarkTextColor);
+                    leftCol.Item().PaddingTop(3f).Column(tcCol =>
+                    {
+                        for (int i = 0; i < termsLines.Count; i++)
+                        {
+                            tcCol.Item().PaddingTop(i == 0 ? 0f : 1.5f).Text(termsLines[i]).FontSize(9.30f).LineHeight(1.16f).FontColor(SecondaryTextColor);
+                        }
+                    });
+                    firstBlock = false;
+                }
+
+                if (hasPayTo)
+                {
+                    leftCol.Item().PaddingTop(firstBlock ? 0f : 8f).Text("Pay To:").Bold().FontSize(10.30f).FontColor(DarkTextColor);
+                    if (!string.IsNullOrWhiteSpace(_request.PayToBankName))
+                    {
+                        leftCol.Item().PaddingTop(3f).Text($"Bank Name : {_request.PayToBankName.Trim()}").FontSize(9.50f).FontColor(SecondaryTextColor);
+                    }
+                    if (!string.IsNullOrWhiteSpace(_request.PayToAccountNo))
+                    {
+                        leftCol.Item().PaddingTop(2f).Text($"Bank Account No. : {_request.PayToAccountNo.Trim()}").FontSize(9.50f).FontColor(SecondaryTextColor);
+                    }
+                    if (!string.IsNullOrWhiteSpace(_request.PayToAccountHolder))
+                    {
+                        leftCol.Item().PaddingTop(2f).Text($"Account holder's name : {_request.PayToAccountHolder.Trim()}").FontSize(9.50f).LineHeight(1.16f).FontColor(SecondaryTextColor);
+                    }
+                }
+            });
+
+            row.ConstantItem(ClosingGapWidth);
+
+            row.ConstantItem(ClosingRightWidth).ShowEntire().Column(rightCol =>
+            {
+                rightCol.Item().PaddingLeft(CellInsetX).PaddingRight(CellInsetX).Row(r =>
+                {
+                    r.RelativeItem().Text("Sub Total").FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
+                    r.AutoItem().AlignRight().Text(FormatMoney(subTotal)).FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
                 });
 
-                if (!string.IsNullOrWhiteSpace(_request.CustomerContact))
+                if (effectiveDiscount > 0m)
                 {
-                    clientCol.Item().PaddingTop(1).Text(t =>
+                    rightCol.Item().PaddingTop(6f).PaddingLeft(CellInsetX).PaddingRight(CellInsetX).Row(r =>
                     {
-                        t.Span("Contact No: ").FontSize(8.5f).FontColor("#475569");
-                        t.Span(_request.CustomerContact).FontSize(8.5f).FontColor(DarkTextColor);
+                        r.RelativeItem().Text("Discount").FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
+                        r.AutoItem().AlignRight().Text(FormatMoney(effectiveDiscount)).FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
                     });
                 }
 
-                if (!string.IsNullOrWhiteSpace(_request.CustomerEmail))
+                if (effectiveVat > 0m)
                 {
-                    clientCol.Item().PaddingTop(1).Text(t =>
+                    rightCol.Item().PaddingTop(6f).PaddingLeft(CellInsetX).PaddingRight(CellInsetX).Row(r =>
                     {
-                        t.Span("Email: ").FontSize(8.5f).FontColor("#475569");
-                        t.Span(_request.CustomerEmail).FontSize(8.5f).FontColor(DarkTextColor);
+                        r.RelativeItem().Text("VAT").FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
+                        r.AutoItem().AlignRight().Text(FormatMoney(effectiveVat)).FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
                     });
                 }
-            });
 
-            row.ConstantItem(14);
-
-            // Right: Quotation Metadata (borderless reference layout)
-            row.RelativeItem(1.0f).Column(metaCol =>
-            {
-                var quotationNo = _request.QuotationNo ?? "TXSQT" + (DateTime.UtcNow.Ticks % 100000).ToString("D5");
-                var issueDate = (_request.QuotationDate ?? DateTime.UtcNow).ToString("dd-MM-yyyy");
-
-                metaCol.Item().AlignRight().Text("Quotation Details").Bold().FontSize(8.5f).FontColor("#111827");
-                metaCol.Item().PaddingTop(3).AlignRight().Text(t =>
-                {
-                    t.Span("Quotation No : ").FontSize(8.5f).FontColor("#475569");
-                    t.Span(quotationNo).Bold().FontSize(9f).FontColor(PrimaryColor);
-                });
-                metaCol.Item().PaddingTop(2).AlignRight().Text(t =>
-                {
-                    t.Span("Issue Date : ").FontSize(8.5f).FontColor("#475569");
-                    t.Span(issueDate).Bold().FontSize(8.5f).FontColor(DarkTextColor);
-                });
-            });
-        });
-    }
-
-    private void ComposeTable(IContainer container)
-    {
-        var items = _request.Items ?? new System.Collections.Generic.List<QuotationPdfItemRequest>();
-
-        container.Table(table =>
-        {
-            table.ColumnsDefinition(columns =>
-            {
-                columns.ConstantColumn(22);   // #
-                columns.ConstantColumn(86);   // Service
-                columns.RelativeColumn();     // Description
-                columns.ConstantColumn(30);   // Qty
-                columns.ConstantColumn(60);   // Unit Price
-                columns.ConstantColumn(68);   // Total (BHD)
-            });
-
-            // Table Header
-            table.Header(header =>
-            {
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("#").Bold().FontSize(7.5f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).Text("SERVICE").Bold().FontSize(7.5f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(6).Text("DESCRIPTION").Bold().FontSize(7.5f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(4).AlignCenter().Text("QTY").Bold().FontSize(7.5f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("RATE (BHD)").Bold().FontSize(7.5f).FontColor(Colors.White);
-                header.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(5).AlignRight().Text("AMOUNT (BHD)").Bold().FontSize(7.5f).FontColor(Colors.White);
-            });
-
-            // Table Rows (clean white rows with subtle horizontal dividers)
-            int index = 1;
-            foreach (var item in items)
-            {
-                decimal itemTotal = item.TotalAmount > 0 ? item.TotalAmount : (item.UnitPrice * Math.Max(1, item.Quantity));
-                var lines = ParseDescriptionLines(item.Description);
-
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(4).AlignCenter().Text(index.ToString()).FontSize(8.5f).FontColor(MutedTextColor);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).Text(item.ServiceType?.ToUpper() ?? "").Bold().FontSize(8f).FontColor(DarkTextColor);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(6).Column(descCol =>
-                {
-                    if (lines.Count == 0)
+                rightCol.Item()
+                    .PaddingTop(5.8f)
+                    .Background(PrimaryColor)
+                    .MinHeight(21.96f)
+                    .PaddingLeft(CellInsetX)
+                    .PaddingRight(CellInsetX)
+                    .AlignMiddle()
+                    .Row(r =>
                     {
-                        descCol.Item().Text("-").FontSize(8.5f).FontColor("#334155");
-                        return;
-                    }
+                        r.RelativeItem().Text("Net Quotation").Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                        r.AutoItem().AlignRight().Text(FormatMoney(netTotal)).Bold().FontSize(10.65f).LineHeight(1.0f).FontColor(Colors.White);
+                    });
 
-                    for (int i = 0; i < lines.Count; i++)
-                    {
-                        var line = lines[i];
-                        var isDayOrSectionHeading = IsSectionHeading(line);
-                        var isTitleLine = i == 0 && lines.Count > 1;
-                        var topPad = i == 0 ? 0f : (isDayOrSectionHeading ? 5f : 1.5f);
-
-                        var textItem = descCol.Item().PaddingTop(topPad).Text(line)
-                            .FontSize(8.2f)
-                            .LineHeight(1.22f);
-
-                        if (isDayOrSectionHeading || isTitleLine)
-                        {
-                            textItem.SemiBold().FontColor(DarkTextColor);
-                        }
-                        else
-                        {
-                            textItem.FontColor("#334155");
-                        }
-                    }
-                });
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(4).AlignCenter().Text(item.Quantity.ToString()).FontSize(8.5f);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).AlignRight().Text($"{item.UnitPrice:0.000}").FontSize(8.5f);
-                table.Cell().Background(Colors.White).BorderBottom(0.5f).BorderColor(BorderColor).PaddingVertical(7).PaddingHorizontal(5).AlignRight().Text($"{itemTotal:0.000}").Bold().FontSize(8.5f).FontColor(DarkTextColor);
-
-                index++;
-            }
-        });
-    }
-
-    public static System.Collections.Generic.List<string> ParseDescriptionLines(string? description)
-    {
-        if (string.IsNullOrWhiteSpace(description))
-            return new System.Collections.Generic.List<string>();
-
-        return description
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => System.Text.RegularExpressions.Regex.Replace(line.Trim(), @"[ \t]{2,}", " "))
-            .Where(line => !string.IsNullOrWhiteSpace(line))
-            .ToList();
-    }
-
-    private static bool IsSectionHeading(string line)
-    {
-        if (string.IsNullOrWhiteSpace(line)) return false;
-
-        return System.Text.RegularExpressions.Regex.IsMatch(
-            line,
-            @"^(Day\s+\d+\b|Inclusions?\b|Exclusions?\b|Package\s+Includes?\b|Package\s+Excludes?\b|Hotel\s+Details?\b|Itinerary\b|Notes?\b)",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-    }
-
-    private void ComposeTotalsAndNotes(IContainer container)
-    {
-        var items = _request.Items ?? new System.Collections.Generic.List<QuotationPdfItemRequest>();
-        decimal netTotal = items.Sum(x => x.TotalAmount > 0 ? x.TotalAmount : (x.UnitPrice * Math.Max(1, x.Quantity)));
-
-        container.AlignRight().Width(240).Column(rightCol =>
-        {
-            rightCol.Item().Table(totTable =>
-            {
-                totTable.ColumnsDefinition(cols =>
+                if (_request.YouSaved.HasValue && _request.YouSaved.Value > 0m)
                 {
-                    cols.RelativeColumn();
-                    cols.RelativeColumn();
-                });
+                    rightCol.Item().PaddingTop(6f).PaddingLeft(CellInsetX).PaddingRight(CellInsetX).Row(r =>
+                    {
+                        r.RelativeItem().Text("You Saved").FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
+                        r.AutoItem().AlignRight().Text(FormatMoney(_request.YouSaved.Value)).FontSize(10.65f).LineHeight(1.0f).FontColor(DarkTextColor);
+                    });
+                }
 
-                totTable.Cell().BorderBottom(0.5f).BorderColor("#e2e8f0").PaddingVertical(5).PaddingHorizontal(6).Text("Sub Total").FontSize(8.5f).FontColor("#334155");
-                totTable.Cell().BorderBottom(0.5f).BorderColor("#e2e8f0").PaddingVertical(5).PaddingHorizontal(6).AlignRight().Text($"{netTotal:0.000} BHD").FontSize(8.5f).FontColor(DarkTextColor);
+                rightCol.Item()
+                    .PaddingTop(20.0f)
+                    .Text($"For : {CompanyName}")
+                    .FontSize(10.30f)
+                    .LineHeight(1.0f)
+                    .FontColor(HeadingTextColor);
 
-                totTable.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(6).Text("Net Quotation").Bold().FontSize(9.5f).FontColor(Colors.White);
-                totTable.Cell().Background(PrimaryColor).PaddingVertical(6).PaddingHorizontal(6).AlignRight().Text($"{netTotal:0.000} BHD").Bold().FontSize(9.5f).FontColor(Colors.White);
-            });
-        });
-    }
-
-    private void ComposeSignatures(IContainer container)
-    {
-        container.Row(row =>
-        {
-            row.RelativeItem().Column(col =>
-            {
-                col.Item().Text($"For : {CompanyName}").FontSize(8f).FontColor("#334155");
-            });
-
-            row.RelativeItem().Column(col =>
-            {
-                col.Item().AlignRight().Text("This is computer generated document no signature required").Italic().FontSize(7.5f).FontColor("#64748b");
+                if (_request.RequiresAuthorizedSignatory)
+                {
+                    rightCol.Item()
+                        .PaddingTop(35.0f)
+                        .Text("Authorized Signatory")
+                        .Bold()
+                        .FontSize(10.30f)
+                        .LineHeight(1.0f)
+                        .FontColor(HeadingTextColor);
+                }
+                else
+                {
+                    rightCol.Item()
+                        .PaddingTop(34.5f)
+                        .Text("This is computer generated document\nno signature required")
+                        .Italic()
+                        .FontSize(9.25f)
+                        .LineHeight(1.38f)
+                        .FontColor(MutedTextColor);
+                }
             });
         });
     }
 
     private void ComposeFooter(IContainer container)
     {
-        container.Row(row =>
+        container.PaddingTop(6f).Row(row =>
         {
-            row.RelativeItem().Text($"Quotation Document • Generated on: {DateTime.Now:dd-MM-yyyy HH:mm}").FontSize(7.5f).FontColor("#94a3b8");
+            row.RelativeItem()
+                .AlignBottom()
+                .Text($"Quotation Document  •  Generated on: {DateTime.Now:dd-MM-yyyy HH:mm}")
+                .FontSize(7.50f)
+                .LineHeight(1.0f)
+                .FontColor(MutedTextColor);
 
-            row.RelativeItem().AlignRight().Text(x =>
-            {
-                x.Span("Page ").FontSize(7.5f).FontColor("#94a3b8");
-                x.CurrentPageNumber().FontSize(7.5f).FontColor("#94a3b8");
-                x.Span(" of ").FontSize(7.5f).FontColor("#94a3b8");
-                x.TotalPages().FontSize(7.5f).FontColor("#94a3b8");
-            });
+            row.AutoItem()
+                .AlignBottom()
+                .AlignRight()
+                .Text(x =>
+                {
+                    x.DefaultTextStyle(s => s.FontSize(7.50f).LineHeight(1.0f).FontColor(MutedTextColor));
+                    x.Span("Page ");
+                    x.CurrentPageNumber();
+                    x.Span(" of ");
+                    x.TotalPages();
+                });
         });
+    }
+
+    public static List<string> ParseDescriptionLines(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description))
+            return new List<string>();
+
+        return description
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => Regex.Replace(line.Trim(), @"[ \t]{2,}", " "))
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .ToList();
+    }
+
+    private static List<string> ParseTermsLines(string? termsAndConditions, string? remarksNote)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(termsAndConditions))
+        {
+            lines.AddRange(ParseDescriptionLines(termsAndConditions));
+        }
+
+        if (!string.IsNullOrWhiteSpace(remarksNote) &&
+            !string.Equals(termsAndConditions?.Trim(), remarksNote.Trim(), StringComparison.Ordinal))
+        {
+            lines.AddRange(ParseDescriptionLines(remarksNote));
+        }
+
+        return lines;
+    }
+
+    private static bool IsSectionHeading(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return false;
+
+        return Regex.IsMatch(
+            line,
+            @"^(Day\s+\d+\b|Inclusions?\b|Exclusions?\b|Package\s+Includes?\b|Package\s+Excludes?\b|Hotel\s+Details?\b|Itinerary\b|Notes?\b)",
+            RegexOptions.IgnoreCase);
+    }
+
+    private static string FormatMoney(decimal amount) =>
+        string.Format(CultureInfo.InvariantCulture, "{0:0.000} BHD", amount);
+
+    private static string FormatDiscountCell(NormalizedLineItem item)
+    {
+        decimal amt = item.DiscountAmount ?? 0m;
+        if (!string.IsNullOrWhiteSpace(item.DiscountLabel))
+        {
+            return $"{FormatMoney(amt)}\n({item.DiscountLabel.Trim()})";
+        }
+        return FormatMoney(amt);
     }
 
     private byte[]? ResolveLogoBytes() =>
