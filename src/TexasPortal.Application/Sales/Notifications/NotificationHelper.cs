@@ -24,9 +24,31 @@ public static class NotificationHelper
 {
     public static string SmtpServer { get; set; } = "";
     public static int SmtpPort { get; set; } = 465;
+    public static string SmtpUsername { get; set; } = "";
     public static string SenderEmail { get; set; } = "";
     public static string SenderPassword { get; set; } = "";
     public static bool EnableSsl { get; set; } = true;
+
+    public static SecureSocketOptions GetSmtpSecurityOption(int port, bool enableSsl) =>
+        port == 465
+            ? SecureSocketOptions.SslOnConnect
+            : (enableSsl ? SecureSocketOptions.StartTls : SecureSocketOptions.StartTlsWhenAvailable);
+
+    public static string ResolveSmtpUsername() =>
+        !string.IsNullOrWhiteSpace(SmtpUsername) ? SmtpUsername.Trim() : SenderEmail;
+
+    private static async Task SendMimeMessageAsync(MimeMessage emailMsg, CancellationToken ct)
+    {
+        using var client = new SmtpClient();
+        var secureSocketOption = GetSmtpSecurityOption(SmtpPort, EnableSsl);
+        await client.ConnectAsync(SmtpServer, SmtpPort, secureSocketOption, ct);
+        if (!string.IsNullOrWhiteSpace(SenderPassword))
+        {
+            await client.AuthenticateAsync(ResolveSmtpUsername(), SenderPassword, ct);
+        }
+        await client.SendAsync(emailMsg, ct);
+        await client.DisconnectAsync(true, ct);
+    }
     public static string AccountsPortalBaseUrl { get; set; } = "https://accountstexas.runasp.net";
     public static string AccountsPortalApiKey { get; set; } = "tx_secure_service_key_999_32chars_long";
     public static IServiceScopeFactory? ScopeFactory { get; set; }
@@ -1197,15 +1219,7 @@ public static class NotificationHelper
                     emailMsg.Subject = capturedSubject;
                     emailMsg.Body = capturedEmailBody;
 
-                    using var client = new SmtpClient();
-                    var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-                    await client.ConnectAsync(SmtpServer, SmtpPort, secureSocketOption, CancellationToken.None);
-                    if (!string.IsNullOrWhiteSpace(SenderPassword))
-                    {
-                        await client.AuthenticateAsync(SenderEmail, SenderPassword, CancellationToken.None);
-                    }
-                    await client.SendAsync(emailMsg, CancellationToken.None);
-                    await client.DisconnectAsync(true, CancellationToken.None);
+                    await SendMimeMessageAsync(emailMsg, CancellationToken.None);
                     await UpdateEmailLogStatusAsync(capturedLogId, "Sent", null, DateTime.UtcNow);
                     Console.WriteLine($"[SMTP SENT] Head notification sent to {capturedHeadEmail} ({capturedSubject})");
                 }
@@ -1437,15 +1451,7 @@ public static class NotificationHelper
         emailMsg.Subject = subject;
         emailMsg.Body = body;
 
-        using var client = new SmtpClient();
-        var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-        await client.ConnectAsync(SmtpServer, SmtpPort, secureSocketOption, ct);
-        if (!string.IsNullOrWhiteSpace(SenderPassword))
-        {
-            await client.AuthenticateAsync(SenderEmail, SenderPassword, ct);
-        }
-        await client.SendAsync(emailMsg, ct);
-        await client.DisconnectAsync(true, ct);
+        await SendMimeMessageAsync(emailMsg, ct);
         await UpdateEmailLogStatusAsync(logId, "Sent", null, DateTime.UtcNow);
         Console.WriteLine($"[SMTP SENT] Salesman status notification sent to {userEmail} ({subject})");
     }
@@ -1547,15 +1553,7 @@ public static class NotificationHelper
             emailMsg.Subject = emailSubject;
             emailMsg.Body = leadEmailBody;
 
-            using var client = new SmtpClient();
-            var secureSocketOption = EnableSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-            await client.ConnectAsync(SmtpServer, SmtpPort, secureSocketOption, ct);
-            if (!string.IsNullOrWhiteSpace(SenderPassword))
-            {
-                await client.AuthenticateAsync(SenderEmail, SenderPassword, ct);
-            }
-            await client.SendAsync(emailMsg, ct);
-            await client.DisconnectAsync(true, ct);
+            await SendMimeMessageAsync(emailMsg, ct);
             await UpdateEmailLogStatusAsync(logId, "Sent", null, DateTime.UtcNow);
             Console.WriteLine($"[SMTP SENT] Lead reminder sent to {user.Email} ([Texas Travels] {title})");
         }

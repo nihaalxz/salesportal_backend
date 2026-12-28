@@ -173,6 +173,7 @@ builder.Services.AddHostedService<TexasPortal.Api.Services.GovtFeeSyncBackground
 // Initialize SMTP Settings in NotificationHelper
 TexasPortal.Application.Sales.Notifications.NotificationHelper.SmtpServer = builder.Configuration["Smtp:Server"] ?? "sales.texastravels.bh";
 TexasPortal.Application.Sales.Notifications.NotificationHelper.SmtpPort = int.TryParse(builder.Configuration["Smtp:Port"], out var port) ? port : 465;
+TexasPortal.Application.Sales.Notifications.NotificationHelper.SmtpUsername = builder.Configuration["Smtp:Username"] ?? "";
 TexasPortal.Application.Sales.Notifications.NotificationHelper.SenderEmail = builder.Configuration["Smtp:SenderEmail"] ?? "info@sales.texastravels.bh";
 TexasPortal.Application.Sales.Notifications.NotificationHelper.SenderPassword = builder.Configuration["Smtp:SenderPassword"] ?? "MqFZP2&@Y!yd4rF8";
 TexasPortal.Application.Sales.Notifications.NotificationHelper.EnableSsl = !bool.TryParse(builder.Configuration["Smtp:EnableSsl"], out var ssl) || ssl;
