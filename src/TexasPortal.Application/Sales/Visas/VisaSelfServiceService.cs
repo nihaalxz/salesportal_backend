@@ -526,18 +526,26 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 continue;
             }
 
+            var procNorm = (app.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
             var govNorm = (ops.GovernmentStatus ?? string.Empty).Trim().ToLowerInvariant();
-            if (govNorm is not ("approved" or "printed" or "rejected"))
+            if (procNorm != "printed" && govNorm is not ("approved" or "printed" or "rejected"))
             {
                 continue;
             }
 
-            var canonicalAiStatus = govNorm switch
+            string canonicalAiStatus;
+            if (procNorm == "printed" || govNorm == "printed")
             {
-                "printed" => "Printed",
-                "approved" => "Approved",
-                _ => "Rejected"
-            };
+                canonicalAiStatus = "Printed";
+            }
+            else if (govNorm == "rejected" || procNorm is "rejected" or "reject pending")
+            {
+                canonicalAiStatus = "Rejected";
+            }
+            else
+            {
+                canonicalAiStatus = "Approved";
+            }
             var headName = app.Head != null
                 ? string.Join(" ", new[] { app.Head.FirstName, app.Head.LastName }.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()))
                 : (app.Agent ?? string.Empty).Trim();

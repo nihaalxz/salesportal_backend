@@ -851,4 +851,47 @@ public sealed class VisaSelfServiceTests
         Assert.Equal(703, onlyAgent.ApplicationId);
         Assert.Equal(1, byAgent.Summary.PrintedCount);
     }
+
+    [Fact]
+    public async Task GetAiTrackedVisasAsync_ClassifiesVisaAsPrinted_WhenSalesProcessingStatusIsPrinted_EvenIfOpsStillSaysApproved()
+    {
+        var (writeDb, readDb) = CreateDbs();
+        await using var _write = writeDb;
+        await using var _read = readDb;
+
+        writeDb.HeadsDbSet.Add(new Head
+        {
+            Id = 203, FirstName = "Bilal", LastName = "General",
+            MobileNo = "33000203", Email = "bilal@example.com", Nationality = "Bahraini", Address = "Manama"
+        });
+
+        var printedInSales = new SalesVisaApplication
+        {
+            Id = 704, DocumentNumber = "TXSVISA404422", UserId = 10, CountryId = 1, HeadId = 203,
+            ClientType = "customer", ProcessingStatus = "Printed", VisaPackName = "14 - DAYS VISIT VISA SINGLE ENTRY",
+            CreatedAt = DateTime.UtcNow.AddDays(-10)
+        };
+        printedInSales.Applicants.Add(new SalesVisaApplicant { Id = 7004, Prefix = "Mr.", FName = "Mizba", LName = "Mohammed", PassportNo = "AT091792" });
+
+        writeDb.SalesVisaApplicationsDbSet.Add(printedInSales);
+        await writeDb.SaveChangesAsync();
+
+        var opsClient = new CustomBatchOpsClient(new Dictionary<long, OperationsVisaStatusBatchDto>
+        {
+            [704] = new(704, "Shamjad", "Approved", "Verified", DateTime.UtcNow.AddDays(-3), false, CheckedByAi: true, ApprovedAtUtc: DateTime.UtcNow.AddDays(-3))
+        });
+
+        var svc = new VisaSelfServiceService(readDb, opsClient, new StubAgentsApiClient());
+
+        var approvedTab = await svc.GetAiTrackedVisasAsync(10, aiStatus: "Approved");
+        Assert.Empty(approvedTab.Items);
+        Assert.Equal(0, approvedTab.Summary.PendingPrintCount);
+        Assert.Equal(1, approvedTab.Summary.PrintedCount);
+
+        var printedTab = await svc.GetAiTrackedVisasAsync(10, aiStatus: "Printed");
+        var printedItem = Assert.Single(printedTab.Items);
+        Assert.Equal("TXSVISA404422", printedItem.DocumentNumber);
+        Assert.Equal("Printed", printedItem.AiGovernmentStatus);
+        Assert.Null(printedItem.PrintDeadlineUtc);
+    }
 }
