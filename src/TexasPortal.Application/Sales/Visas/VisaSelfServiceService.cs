@@ -517,6 +517,26 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
             }
         }
 
+        var agentMobileMap = new Dictionary<long, string>();
+        if (ownedBahrainApps.Any(x => x.AgentId.HasValue && string.IsNullOrWhiteSpace(x.Head?.MobileNo)))
+        {
+            try
+            {
+                var agents = await _agentsApiClient.GetAgentsAsync(salesmanUserId, null, 2000, ct);
+                foreach (var ag in agents)
+                {
+                    if (ag.Id > 0 && !string.IsNullOrWhiteSpace(ag.MobileNo))
+                    {
+                        agentMobileMap[ag.Id] = ag.MobileNo.Trim();
+                    }
+                }
+            }
+            catch
+            {
+                // Fail open if agent lookup is temporarily unreachable
+            }
+        }
+
         // Strictly include only Bahrain visas checked by the system that ended in Approved, Printed, or Rejected
         var matched = new List<AiTrackedVisaItemDto>();
         foreach (var app in ownedBahrainApps)
@@ -582,6 +602,12 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 ? approvedAtUtc.Value.AddDays(30)
                 : null;
 
+            string? headMobileNo = !string.IsNullOrWhiteSpace(app.Head?.MobileNo)
+                ? app.Head!.MobileNo.Trim()
+                : (app.AgentId.HasValue && agentMobileMap.TryGetValue(app.AgentId.Value, out var agMob)
+                    ? agMob
+                    : null);
+
             matched.Add(new AiTrackedVisaItemDto(
                 ApplicationId: app.Id,
                 DocumentNumber: app.DocumentNumber ?? $"#{app.Id}",
@@ -600,7 +626,10 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 SharedToCustomer: app.SharedToCustomer,
                 SharedToCustomerAtUtc: ToUtc(app.SharedToCustomerAtUtc),
                 ApprovedAtUtc: approvedAtUtc,
-                PrintDeadlineUtc: printDeadlineUtc
+                PrintDeadlineUtc: printDeadlineUtc,
+                HeadMobileNo: headMobileNo,
+                HeadId: app.HeadId,
+                AgentId: app.AgentId
             ));
         }
 

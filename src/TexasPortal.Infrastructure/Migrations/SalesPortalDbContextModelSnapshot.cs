@@ -3395,6 +3395,15 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("sales_visa_applicant_id");
 
+                    b.Property<long?>("SourceBankId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("source_bank_id");
+
+                    b.Property<string>("SourceBankName")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)")
+                        .HasColumnName("source_bank_name");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(255)

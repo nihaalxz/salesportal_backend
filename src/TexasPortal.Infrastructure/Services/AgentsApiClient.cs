@@ -142,6 +142,25 @@ public sealed class AgentsApiClient : IAgentsApiClient
         }
     }
 
+    public async Task<List<BankResponse>> GetOperationsBanksAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var client = _httpClientFactory.CreateClient();
+            client.DefaultRequestHeaders.Add("X-OPS-KEY", ApiKey);
+
+            var response = await client.GetAsync($"{BaseUrl}/api/public/banks/operations", ct);
+            response.EnsureSuccessStatusCode();
+
+            var banks = await response.Content.ReadFromJsonAsync<List<BankResponse>>(cancellationToken: ct);
+            return banks ?? new List<BankResponse>();
+        }
+        catch (Exception)
+        {
+            return new List<BankResponse>();
+        }
+    }
+
     public async Task<List<SupplierResponse>> GetSuppliersAsync(CancellationToken ct)
     {
         try
@@ -308,6 +327,17 @@ public sealed class AgentsApiClient : IAgentsApiClient
         List<GovtFeeSyncItem> fees,
         CancellationToken ct = default)
     {
+        var result = await SyncGovtSupplierPaymentsStrictAsync(externalReference, serviceType, createdByUserId, fees, ct);
+        return result.Success ? result.Payments : new List<GovtFeeSyncResultItem>();
+    }
+
+    public async Task<SyncGovtPaymentsStrictResult> SyncGovtSupplierPaymentsStrictAsync(
+        string externalReference,
+        string serviceType,
+        long? createdByUserId,
+        List<GovtFeeSyncItem> fees,
+        CancellationToken ct = default)
+    {
         try
         {
             using var client = _httpClientFactory.CreateClient();
@@ -326,31 +356,58 @@ public sealed class AgentsApiClient : IAgentsApiClient
                     Amount = f.Amount,
                     ReferenceNumber = f.TransactionNo,
                     Description = string.IsNullOrWhiteSpace(f.GovtFeeDescription) ? $"Government Fee for {serviceType} {externalReference}" : f.GovtFeeDescription,
-                    RowKey = f.RowKey
+                    RowKey = f.RowKey,
+                    SourceBankId = f.SourceBankId,
+                    PayImmediatelyFromBank = f.PayImmediatelyFromBank
                 }).ToList()
             };
 
             var response = await client.PostAsJsonAsync($"{BaseUrl}/api/public/supplier-payments/sync-govt-payments", body, ct);
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = (int)response.StatusCode;
+                string? msg = null;
+                try
+                {
+                    var raw = await response.Content.ReadAsStringAsync(ct);
+                    if (!string.IsNullOrWhiteSpace(raw))
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                        if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+                        {
+                            if (doc.RootElement.TryGetProperty("message", out var m) || doc.RootElement.TryGetProperty("Message", out m))
+                                msg = m.GetString();
+                            else if (doc.RootElement.TryGetProperty("detail", out var d))
+                                msg = d.GetString();
+                            else if (doc.RootElement.TryGetProperty("title", out var t))
+                                msg = t.GetString();
+                        }
+                    }
+                }
+                catch { }
+
+                return new SyncGovtPaymentsStrictResult(false, status, msg ?? $"Accounts Portal returned HTTP {status}.", new List<GovtFeeSyncResultItem>());
+            }
 
             var result = await response.Content.ReadFromJsonAsync<SyncGovtPaymentsApiResponse>(cancellationToken: ct);
-            if (result?.Payments != null)
-            {
-                return result.Payments.Select(p => new GovtFeeSyncResultItem(
+            var list = result?.Payments != null
+                ? result.Payments.Select(p => new GovtFeeSyncResultItem(
                     p.PaymentId,
                     p.RowKey,
                     p.Amount,
                     p.Status,
-                    p.DocumentNumber
-                )).ToList();
-            }
-        }
-        catch
-        {
-            // Silently fallback if accounts portal API is unreachable, ensuring operations submission succeeds
-        }
+                    p.DocumentNumber,
+                    p.SourceBankId,
+                    p.SourceBankName
+                )).ToList()
+                : new List<GovtFeeSyncResultItem>();
 
-        return new List<GovtFeeSyncResultItem>();
+            return new SyncGovtPaymentsStrictResult(true, (int)response.StatusCode, null, list);
+        }
+        catch (Exception ex)
+        {
+            return new SyncGovtPaymentsStrictResult(false, 502, $"Failed to reach Accounts Portal: {ex.Message}", new List<GovtFeeSyncResultItem>());
+        }
     }
 
     private sealed record SyncGovtPaymentsApiResponse(
@@ -363,7 +420,9 @@ public sealed class AgentsApiClient : IAgentsApiClient
         string? RowKey,
         decimal Amount,
         string? Status,
-        string? DocumentNumber
+        string? DocumentNumber,
+        long? SourceBankId = null,
+        string? SourceBankName = null
     );
 
     public async Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default)

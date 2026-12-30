@@ -14,7 +14,9 @@ public record GovtFeeSyncItem(
     string? SupplierName = null,
     string? TransactionNo = null,
     string? GovtFeeDescription = null,
-    string? RowKey = null
+    string? RowKey = null,
+    long? SourceBankId = null,
+    bool PayImmediatelyFromBank = false
 );
 
 public record GovtFeeSyncResultItem(
@@ -22,7 +24,16 @@ public record GovtFeeSyncResultItem(
     string? RowKey,
     decimal Amount,
     string? Status,
-    string? DocumentNumber
+    string? DocumentNumber,
+    long? SourceBankId = null,
+    string? SourceBankName = null
+);
+
+public record SyncGovtPaymentsStrictResult(
+    bool Success,
+    int StatusCode,
+    string? ErrorMessage,
+    List<GovtFeeSyncResultItem> Payments
 );
 
 public interface IAgentsApiClient
@@ -30,6 +41,7 @@ public interface IAgentsApiClient
     Task<List<HeadLookupResponse>> GetAgentsAsync(long salesmanId, string? search, int limit, CancellationToken ct);
     Task<HeadLookupResponse?> GetAgentByIdAsync(long agentId, CancellationToken ct);
     Task<List<BankResponse>> GetBanksAsync(CancellationToken ct);
+    Task<List<BankResponse>> GetOperationsBanksAsync(CancellationToken ct) => GetBanksAsync(ct);
     Task<List<SupplierResponse>> GetSuppliersAsync(CancellationToken ct);
     Task<List<VisaCountryMasterResponse>> GetVisaCountriesAsync(CancellationToken ct = default);
     Task<List<VisaPackageMasterResponse>> GetVisaPackagesAsync(long? countryId = null, CancellationToken ct = default);
@@ -39,6 +51,9 @@ public interface IAgentsApiClient
     Task CreateGovtSupplierPaymentAsync(long supplierId, decimal amount, string? referenceNumber, string? externalReference, string? serviceType, string? description, long? createdByUserId = null, CancellationToken ct = default);
     Task SyncGovtSupplierPaymentsAsync(string externalReference, string serviceType, long? createdByUserId, List<GovtFeeSyncItem> fees, CancellationToken ct = default);
     Task<List<GovtFeeSyncResultItem>> SyncGovtSupplierPaymentsWithDetailsAsync(string externalReference, string serviceType, long? createdByUserId, List<GovtFeeSyncItem> fees, CancellationToken ct = default) => Task.FromResult(new List<GovtFeeSyncResultItem>());
+    Task<SyncGovtPaymentsStrictResult> SyncGovtSupplierPaymentsStrictAsync(string externalReference, string serviceType, long? createdByUserId, List<GovtFeeSyncItem> fees, CancellationToken ct = default)
+        => SyncGovtSupplierPaymentsWithDetailsAsync(externalReference, serviceType, createdByUserId, fees, ct)
+            .ContinueWith(t => new SyncGovtPaymentsStrictResult(true, 200, null, t.Result), ct);
     Task<(bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)> CheckSalesReturnAsync(string serviceType, string serviceId, CancellationToken ct = default);
     Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default);
     Task<string?> GetBookingApproverAsync(string serviceType, string bookingId, string? docNumber = null, CancellationToken ct = default);

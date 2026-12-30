@@ -12,5 +12,8 @@ public sealed class HeadLedgerEntryResponse
     public decimal Credit { get; init; }
     public decimal Balance { get; init; }
     public string? PaymentMethod { get; init; }
+    public string? ProcessingStatus { get; init; }
+    public bool? IsDealClosed { get; init; }
+    public string? DocumentNumber { get; init; }
     public DateTime? CreatedAt { get; init; }
 }

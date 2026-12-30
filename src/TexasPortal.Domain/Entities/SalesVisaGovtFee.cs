@@ -10,6 +10,8 @@ public class SalesVisaGovtFee
     public long? AccountsPaymentId { get; set; }
     public long? SupplierId { get; set; }
     public string? SupplierName { get; set; }
+    public long? SourceBankId { get; set; }
+    public string? SourceBankName { get; set; }
     public decimal Amount { get; set; }
     public string? Description { get; set; }
     public string? PaymentReference { get; set; }

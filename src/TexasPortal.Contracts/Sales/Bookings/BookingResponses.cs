@@ -358,6 +358,8 @@ public sealed class GovtFeeDetailResponse
     public string? PaymentProof { get; init; }
     public long? SupplierId { get; init; }
     public string? SupplierName { get; init; }
+    public long? SourceBankId { get; init; }
+    public string? SourceBankName { get; init; }
     public DateTime? CreatedAt { get; init; }
 }
 
@@ -368,6 +370,9 @@ public class GovtFeeInputDto
     public decimal Amount { get; set; }
     public long? SupplierId { get; set; }
     public string? SupplierName { get; set; }
+    public long? SourceBankId { get; set; }
+    public string? SourceBankName { get; set; }
+    public bool PayImmediatelyFromBank { get; set; }
     public string? TransactionNo { get; set; }
     public string? GovtFeeDescription { get; set; }
     public string? ExistingPaymentProof { get; set; }

@@ -67,7 +67,7 @@ public sealed class BookingOptionResponse
     public decimal Amount { get; init; }
 }
 
-public sealed record BankResponse(long Id, string BankName, string AccountNumber);
+public sealed record BankResponse(long Id, string BankName, string AccountNumber, decimal CurrentBalance = 0m);
 
 public sealed record CreateInternalReceiptRequest(
     long SalesmanId,

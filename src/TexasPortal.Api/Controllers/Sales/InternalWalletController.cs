@@ -70,7 +70,15 @@ namespace TexasPortal.Api.Controllers.Sales
                 (request.Description.Contains("Refund", StringComparison.OrdinalIgnoreCase) ||
                  request.Description.Contains("Return", StringComparison.OrdinalIgnoreCase));
 
-            var serviceType = isRefundOrReturn ? "sales_return" : "journal_entry";
+            var isDiscount = isCredit && request.Description != null &&
+                (request.Description.Contains("Discount", StringComparison.OrdinalIgnoreCase) ||
+                 request.Description.Contains("TXSDISC", StringComparison.OrdinalIgnoreCase));
+
+            var serviceType = isRefundOrReturn
+                ? "sales_return"
+                : isDiscount
+                    ? "discount"
+                    : "journal_entry";
             var defaultDesc = isCredit ? "Journal Entry Wallet Credit" : "Journal Entry Wallet Debit";
             var serviceId = DateTime.UtcNow.Ticks;
 

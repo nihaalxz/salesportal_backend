@@ -893,5 +893,7 @@ public sealed class VisaSelfServiceTests
         Assert.Equal("TXSVISA404422", printedItem.DocumentNumber);
         Assert.Equal("Printed", printedItem.AiGovernmentStatus);
         Assert.Null(printedItem.PrintDeadlineUtc);
+        Assert.Equal("33000203", printedItem.HeadMobileNo);
+        Assert.Equal(203L, printedItem.HeadId);
     }
 }

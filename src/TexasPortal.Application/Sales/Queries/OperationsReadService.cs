@@ -2039,6 +2039,8 @@ public sealed class OperationsReadService : IOperationsReadService
                     AccountsPaymentId = g.AccountsPaymentId,
                     SupplierId = g.SupplierId,
                     SupplierName = g.SupplierName,
+                    SourceBankId = g.SourceBankId,
+                    SourceBankName = g.SourceBankName,
                     Description = g.Description,
                     Amount = g.Amount,
                     PaymentReference = g.PaymentReference,
@@ -2064,6 +2066,8 @@ public sealed class OperationsReadService : IOperationsReadService
                     AccountsPaymentId = orig?.AccountsPaymentId,
                     SupplierId = orig?.SupplierId,
                     SupplierName = orig?.SupplierName,
+                    SourceBankId = orig?.SourceBankId,
+                    SourceBankName = orig?.SourceBankName,
                     Amount = f.Amount,
                     Description = f.Description,
                     PaymentReference = f.PaymentReference,
@@ -2342,6 +2346,8 @@ public sealed class OperationsReadService : IOperationsReadService
                     AccountsPaymentId = orig?.AccountsPaymentId,
                     SupplierId = orig?.SupplierId,
                     SupplierName = orig?.SupplierName,
+                    SourceBankId = orig?.SourceBankId,
+                    SourceBankName = orig?.SourceBankName,
                     Amount = f.Amount,
                     Description = f.Description,
                     PaymentReference = f.PaymentReference,
@@ -2574,6 +2580,8 @@ public sealed class OperationsReadService : IOperationsReadService
                     AccountsPaymentId = orig?.AccountsPaymentId,
                     SupplierId = orig?.SupplierId,
                     SupplierName = orig?.SupplierName,
+                    SourceBankId = orig?.SourceBankId,
+                    SourceBankName = orig?.SourceBankName,
                     Amount = f.Amount,
                     Description = f.Description,
                     PaymentReference = f.PaymentReference,
@@ -3334,6 +3342,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMethod,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3355,6 +3366,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMethod,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3369,9 +3383,12 @@ public sealed class OperationsReadService : IOperationsReadService
             .Select(b => new
             {
                 b.Id,
+                b.DocumentNumber,
                 b.CountryId,
                 b.VisaPackName,
                 b.PayableAmount,
+                b.ProcessingStatus,
+                b.IsDealClosed,
                 PaymentMethod = b.Applicants.Select(a => a.PaymentMethod).FirstOrDefault(),
                 Applicants = b.Applicants.Select(a => new { a.FName, a.LName }).ToList(),
                 b.CreatedAt
@@ -3404,6 +3421,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMethod,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             };
         }).ToList();
@@ -3425,6 +3445,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMode,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3446,6 +3469,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMethod,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3467,6 +3493,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMethod,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3488,6 +3517,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = 0,
                 Balance = -b.PayableAmount,
                 PaymentMethod = b.PaymentMode,
+                ProcessingStatus = b.ProcessingStatus,
+                IsDealClosed = b.IsDealClosed,
+                DocumentNumber = b.DocumentNumber,
                 CreatedAt = b.CreatedAt
             })
             .ToListAsync(ct);
@@ -3586,6 +3618,30 @@ public sealed class OperationsReadService : IOperationsReadService
         var receiptDescMap = receipts.ToDictionary(r => r.Id, r => r.Description);
         var vfsDescMap = vfsList.ToDictionary(v => v.Id, v => v.Description);
 
+        var flightStatusMap = flights.ToDictionary(f => f.Id, f => f.ProcessingStatus);
+        var hotelStatusMap = hotels.ToDictionary(h => h.Id, h => h.ProcessingStatus);
+        var visaStatusMap = visas.ToDictionary(v => v.Id, v => v.ProcessingStatus);
+        var holidayStatusMap = holidays.ToDictionary(h => h.Id, h => h.ProcessingStatus);
+        var transportStatusMap = transports.ToDictionary(t => t.Id, t => t.ProcessingStatus);
+        var otherStatusMap = others.ToDictionary(o => o.Id, o => o.ProcessingStatus);
+        var vfsStatusMap = vfsList.ToDictionary(v => v.Id, v => v.ProcessingStatus);
+
+        var flightDealMap = flights.ToDictionary(f => f.Id, f => f.IsDealClosed);
+        var hotelDealMap = hotels.ToDictionary(h => h.Id, h => h.IsDealClosed);
+        var visaDealMap = visas.ToDictionary(v => v.Id, v => v.IsDealClosed);
+        var holidayDealMap = holidays.ToDictionary(h => h.Id, h => h.IsDealClosed);
+        var transportDealMap = transports.ToDictionary(t => t.Id, t => t.IsDealClosed);
+        var otherDealMap = others.ToDictionary(o => o.Id, o => o.IsDealClosed);
+        var vfsDealMap = vfsList.ToDictionary(v => v.Id, v => v.IsDealClosed);
+
+        var flightDocMap = flights.ToDictionary(f => f.Id, f => f.DocumentNumber);
+        var hotelDocMap = hotels.ToDictionary(h => h.Id, h => h.DocumentNumber);
+        var visaDocMap = visas.ToDictionary(v => v.Id, v => v.DocumentNumber);
+        var holidayDocMap = holidays.ToDictionary(h => h.Id, h => h.DocumentNumber);
+        var transportDocMap = transports.ToDictionary(t => t.Id, t => t.DocumentNumber);
+        var otherDocMap = others.ToDictionary(o => o.Id, o => o.DocumentNumber);
+        var vfsDocMap = vfsList.ToDictionary(v => v.Id, v => v.DocumentNumber);
+
         foreach (var l in hlRaw)
         {
             var sType = l.ServiceType;
@@ -3603,7 +3659,7 @@ public sealed class OperationsReadService : IOperationsReadService
             decimal debit = l.Debit;
             decimal credit = isBooking ? 0m : l.Credit;
 
-            string? pm = sType?.ToLowerInvariant() switch
+            string? pm = typeLower switch
             {
                 "flight" or "flights" or "flight_booking" => flightPayMap.GetValueOrDefault(l.ServiceId),
                 "hotel" or "hotels" or "hotel_booking" => hotelPayMap.GetValueOrDefault(l.ServiceId),
@@ -3613,6 +3669,43 @@ public sealed class OperationsReadService : IOperationsReadService
                 "other" or "otherservice" or "other_service" => otherPayMap.GetValueOrDefault(l.ServiceId),
                 "vfs" or "vfs_appointment" => vfsPayMap.GetValueOrDefault(l.ServiceId),
                 "receipt" or "receipts" or "deposit" or "credit_settlement" => receiptPayMap.GetValueOrDefault(l.ServiceId),
+                "discount" or "head_discount" => "Discount",
+                _ => null
+            };
+
+            string? processingStatus = typeLower switch
+            {
+                "flight" or "flights" or "flight_booking" => flightStatusMap.GetValueOrDefault(l.ServiceId),
+                "hotel" or "hotels" or "hotel_booking" => hotelStatusMap.GetValueOrDefault(l.ServiceId),
+                "visa" or "visas" or "visa_application" or "visa_application_payable_adjustment" => visaStatusMap.GetValueOrDefault(l.ServiceId),
+                "holiday" or "holidays" or "holiday_package" => holidayStatusMap.GetValueOrDefault(l.ServiceId),
+                "transport" or "transportation" => transportStatusMap.GetValueOrDefault(l.ServiceId),
+                "other" or "otherservice" or "other_service" => otherStatusMap.GetValueOrDefault(l.ServiceId),
+                "vfs" or "vfs_appointment" => vfsStatusMap.GetValueOrDefault(l.ServiceId),
+                _ => null
+            };
+
+            bool? isDealClosed = typeLower switch
+            {
+                "flight" or "flights" or "flight_booking" => flightDealMap.GetValueOrDefault(l.ServiceId),
+                "hotel" or "hotels" or "hotel_booking" => hotelDealMap.GetValueOrDefault(l.ServiceId),
+                "visa" or "visas" or "visa_application" or "visa_application_payable_adjustment" => visaDealMap.GetValueOrDefault(l.ServiceId),
+                "holiday" or "holidays" or "holiday_package" => holidayDealMap.GetValueOrDefault(l.ServiceId),
+                "transport" or "transportation" => transportDealMap.GetValueOrDefault(l.ServiceId),
+                "other" or "otherservice" or "other_service" => otherDealMap.GetValueOrDefault(l.ServiceId),
+                "vfs" or "vfs_appointment" => vfsDealMap.GetValueOrDefault(l.ServiceId),
+                _ => null
+            };
+
+            string? documentNumber = typeLower switch
+            {
+                "flight" or "flights" or "flight_booking" => flightDocMap.GetValueOrDefault(l.ServiceId),
+                "hotel" or "hotels" or "hotel_booking" => hotelDocMap.GetValueOrDefault(l.ServiceId),
+                "visa" or "visas" or "visa_application" => visaDocMap.GetValueOrDefault(l.ServiceId),
+                "holiday" or "holidays" or "holiday_package" => holidayDocMap.GetValueOrDefault(l.ServiceId),
+                "transport" or "transportation" => transportDocMap.GetValueOrDefault(l.ServiceId),
+                "other" or "otherservice" or "other_service" => otherDocMap.GetValueOrDefault(l.ServiceId),
+                "vfs" or "vfs_appointment" => vfsDocMap.GetValueOrDefault(l.ServiceId),
                 _ => null
             };
 
@@ -3649,6 +3742,9 @@ public sealed class OperationsReadService : IOperationsReadService
                 Credit = credit,
                 Balance = credit - debit,
                 PaymentMethod = pm,
+                ProcessingStatus = processingStatus,
+                IsDealClosed = isDealClosed,
+                DocumentNumber = documentNumber,
                 CreatedAt = l.CreatedAt
             });
         }
@@ -3713,6 +3809,7 @@ public sealed class OperationsReadService : IOperationsReadService
                     (e.Description != null && e.Description.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
                     (e.Type != null && e.Type.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
                     (e.PaymentMethod != null && e.PaymentMethod.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
+                    (e.ProcessingStatus != null && e.ProcessingStatus.Contains(tok, StringComparison.OrdinalIgnoreCase)) ||
                     (e.ServiceId.HasValue && e.ServiceId.Value.ToString().Contains(tok)) ||
                     e.Id.ToString().Contains(tok)
                 )

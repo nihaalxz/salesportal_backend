@@ -793,6 +793,8 @@ public class SalesVisaGovtFeeConfiguration : IEntityTypeConfiguration<SalesVisaG
         builder.Property(x => x.AccountsPaymentId).HasColumnName("accounts_payment_id");
         builder.Property(x => x.SupplierId).HasColumnName("supplier_id");
         builder.Property(x => x.SupplierName).HasColumnName("supplier_name").HasMaxLength(255);
+        builder.Property(x => x.SourceBankId).HasColumnName("source_bank_id");
+        builder.Property(x => x.SourceBankName).HasColumnName("source_bank_name").HasMaxLength(255);
         builder.Property(x => x.Amount).HasColumnName("amount").HasPrecision(15, 3);
         builder.Property(x => x.Description).HasColumnName("description").HasMaxLength(255);
         builder.Property(x => x.PaymentReference).HasColumnName("payment_reference").HasMaxLength(255);

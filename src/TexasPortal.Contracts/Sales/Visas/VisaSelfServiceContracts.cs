@@ -98,7 +98,10 @@ public sealed record AiTrackedVisaItemDto(
     bool SharedToCustomer = false,
     DateTime? SharedToCustomerAtUtc = null,
     DateTime? ApprovedAtUtc = null,
-    DateTime? PrintDeadlineUtc = null
+    DateTime? PrintDeadlineUtc = null,
+    string? HeadMobileNo = null,
+    long? HeadId = null,
+    long? AgentId = null
 );
 
 public sealed record AiTrackedVisaSummaryCountsDto(

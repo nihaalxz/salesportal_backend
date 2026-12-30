@@ -2,7 +2,7 @@
 
 This document provides verified evidence of the complete SvelteKit-to-Database read path execution, compiled dynamically during integration testing against the SQL Server database.
 
-**Generated**: 2026-12-22 07:34:19 UTC
+**Generated**: 2026-12-30 07:17:33 UTC
 
 ## Database Diagnostic State
 
@@ -248,7 +248,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
   "wallet": 164.000,
   "salesmanId": null,
   "salesmanName": null,
-  "createdAt": "2026-12-22T07:34:20.8208792Z"
+  "createdAt": "2026-12-30T07:17:33.9434373Z"
 }
 ```
 
@@ -265,7 +265,7 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
   "title": "Not Found",
   "status": 404,
-  "traceId": "00-d45e823d28153fc121b4ce43663fa35f-5851ad331d9a9b12-00"
+  "traceId": "00-63a36042037c56e76a879f5f9d592549-c1b4f078bb6fc693-00"
 }
 ```
 
@@ -289,7 +289,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -250.750,
       "paymentMethod": "cash",
-      "createdAt": "2026-12-17T07:34:19.9241952"
+      "processingStatus": "confirmed",
+      "isDealClosed": false,
+      "createdAt": "2026-12-25T07:17:32.9190875"
     },
     {
       "id": 2,
@@ -300,7 +302,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 100.000,
       "balance": 100.000,
       "paymentMethod": null,
-      "createdAt": "2026-12-18T07:34:19.9242663"
+      "processingStatus": null,
+      "isDealClosed": null,
+      "createdAt": "2026-12-26T07:17:32.9359487"
     },
     {
       "id": 1,
@@ -311,7 +315,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -100.000,
       "paymentMethod": "cash",
-      "createdAt": "2026-12-21T07:34:19.9243607"
+      "processingStatus": "confirmed",
+      "isDealClosed": false,
+      "createdAt": "2026-12-29T07:17:32.9818006"
     }
   ],
   "page": 1,
@@ -343,7 +349,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -480.000,
       "paymentMethod": null,
-      "createdAt": "2026-12-19T07:34:19.9242727"
+      "processingStatus": null,
+      "isDealClosed": null,
+      "createdAt": "2026-12-27T07:17:32.9360902"
     },
     {
       "id": 2,
@@ -354,7 +362,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -480.000,
       "paymentMethod": "bank",
-      "createdAt": "2026-12-21T07:34:19.9247887"
+      "processingStatus": "confirmed",
+      "isDealClosed": false,
+      "createdAt": "2026-12-29T07:17:33.0308508"
     }
   ],
   "page": 1,
@@ -386,7 +396,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -250.750,
       "paymentMethod": "cash",
-      "createdAt": "2026-12-17T07:34:19.9241952"
+      "processingStatus": "confirmed",
+      "isDealClosed": false,
+      "createdAt": "2026-12-25T07:17:32.9190875"
     },
     {
       "id": 2,
@@ -397,7 +409,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 100.000,
       "balance": 100.000,
       "paymentMethod": null,
-      "createdAt": "2026-12-18T07:34:19.9242663"
+      "processingStatus": null,
+      "isDealClosed": null,
+      "createdAt": "2026-12-26T07:17:32.9359487"
     },
     {
       "id": 1,
@@ -408,7 +422,9 @@ This document provides verified evidence of the complete SvelteKit-to-Database r
       "credit": 0,
       "balance": -100.000,
       "paymentMethod": "cash",
-      "createdAt": "2026-12-21T07:34:19.9243607"
+      "processingStatus": "confirmed",
+      "isDealClosed": false,
+      "createdAt": "2026-12-29T07:17:32.9818006"
     }
   ],
   "page": 1,

@@ -55,6 +55,18 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(new List<object>());
     }
 
+    [HttpGet("banks/operations")]
+    public async Task<IActionResult> GetOperationsBanks(CancellationToken ct)
+    {
+        var agentsApiClient = HttpContext.RequestServices.GetService<TexasPortal.Application.Sales.Queries.IAgentsApiClient>();
+        if (agentsApiClient != null)
+        {
+            var banks = await agentsApiClient.GetOperationsBanksAsync(ct);
+            return Ok(banks);
+        }
+        return Ok(new List<object>());
+    }
+
     // â”€â”€â”€ Sales Visa Applications â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     [HttpGet("visas")]
     [ProducesResponseType(typeof(PagedResponse<VisaApplicationSummaryResponse>), 200)]
@@ -1041,7 +1053,9 @@ public sealed class InternalOperationsController : ControllerBase
         var applicant = await _db.SalesVisaApplicants.FirstOrDefaultAsync(x => x.Id == firstApplicantId, ct);
         if (applicant == null) return NotFound("Applicant not found.");
 
-        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == applicant.SalesVisaApplicationId, ct);
+        var booking = await _db.SalesVisaApplications
+            .Include(x => x.Head)
+            .FirstOrDefaultAsync(x => x.Id == applicant.SalesVisaApplicationId, ct);
         if (booking == null) return NotFound("Application not found.");
 
         if (booking.OperationClosed)
@@ -1062,7 +1076,7 @@ public sealed class InternalOperationsController : ControllerBase
                 .AnyAsync(x => x.SalesVisaApplicationId != booking.Id && x.GovtFeeReference == trimmedRef, ct);
             if (exists)
             {
-                return BadRequest($"Government Application / Ref No '{trimmedRef}' is already used by another visa application.");
+                return BadRequest(new { message = $"Government Application / Ref No '{trimmedRef}' is already used by another visa application." });
             }
         }
 
@@ -1106,6 +1120,25 @@ public sealed class InternalOperationsController : ControllerBase
 
         var updatedRowKeys = new HashSet<string>();
 
+        string? resolvedVisaCountryName = null;
+        if (govtFees.Count > 0 && agentsApiClient != null)
+        {
+            try
+            {
+                var countries = await agentsApiClient.GetVisaCountriesAsync(ct);
+                resolvedVisaCountryName = countries.FirstOrDefault(c => c.Id == booking.CountryId)?.Name;
+            }
+            catch { }
+        }
+
+        var visaSyncHeadName = booking.Head != null
+            ? $"{booking.Head.FirstName} {booking.Head.LastName}".Trim()
+            : booking.Agent?.Trim();
+        var visaSyncApplicantNames = string.Join(", ", allApplicants
+            .Select(a => string.Join(" ", new[] { a.Prefix, a.FName, a.LName }.Where(s => !string.IsNullOrWhiteSpace(s))))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct());
+
         foreach (var fee in govtFees)
         {
             var path = await SaveFileAsync(fee.PaymentProof, "govt_fee_proofs", ct);
@@ -1118,6 +1151,122 @@ public sealed class InternalOperationsController : ControllerBase
             if (existingRow == null && !string.IsNullOrWhiteSpace(fee.TransactionNo))
             {
                 existingRow = existingVisaFees.FirstOrDefault(e => !string.IsNullOrEmpty(e.PaymentReference) && string.Equals(e.PaymentReference, fee.TransactionNo, StringComparison.OrdinalIgnoreCase));
+            }
+
+            bool isDirectBankFee = fee.PayImmediatelyFromBank || (fee.SourceBankId.HasValue && fee.SourceBankId.Value > 0);
+            var targetRowKey = existingRow?.RowKey ?? (string.IsNullOrWhiteSpace(fee.RowKey) ? Guid.NewGuid().ToString("D") : fee.RowKey);
+            fee.RowKey = targetRowKey;
+
+            if (isDirectBankFee)
+            {
+                if (agentsApiClient == null)
+                    return StatusCode(503, new { message = "Accounts integration client is unavailable." });
+                if (!fee.SourceBankId.HasValue || fee.SourceBankId.Value <= 0)
+                    return BadRequest(new { message = "Please select a valid Bank Account for immediate payment." });
+                if (fee.Amount <= 0)
+                    return BadRequest(new { message = "Amount must be greater than zero when paying directly from a Bank Account." });
+
+                var bankDisplayName = string.IsNullOrWhiteSpace(fee.SourceBankName) ? $"Bank #{fee.SourceBankId.Value}" : fee.SourceBankName.Trim();
+                var syncItemsForBank = existingVisaFees
+                    .Where(f => existingRow == null || f.Id != existingRow.Id)
+                    .Select(f => new TexasPortal.Application.Sales.Queries.GovtFeeSyncItem(
+                        f.Amount, f.SupplierId, f.SupplierName, f.PaymentReference, f.Description, f.RowKey, f.SourceBankId, f.SourceBankId.HasValue))
+                    .ToList();
+                syncItemsForBank.Add(new TexasPortal.Application.Sales.Queries.GovtFeeSyncItem(
+                    fee.Amount,
+                    null,
+                    $"Direct Bank - {bankDisplayName}",
+                    fee.TransactionNo,
+                    BuildVisaGovtFeeSyncDescription(booking, visaSyncHeadName, visaSyncApplicantNames, resolvedVisaCountryName, fee.GovtFeeDescription),
+                    targetRowKey,
+                    fee.SourceBankId,
+                    true));
+
+                var strictSync = await agentsApiClient.SyncGovtSupplierPaymentsStrictAsync(
+                    booking.Id.ToString(), "Visa", request.ProcessedBy, syncItemsForBank, ct);
+                if (!strictSync.Success)
+                {
+                    return StatusCode(
+                        strictSync.StatusCode > 0 ? strictSync.StatusCode : 400,
+                        new { message = strictSync.ErrorMessage ?? "Failed to deduct payment from bank account." });
+                }
+
+                var matchedBankRes = strictSync.Payments.FirstOrDefault(p => p.RowKey == targetRowKey)
+                    ?? strictSync.Payments.OrderByDescending(p => p.PaymentId).FirstOrDefault();
+                var resolvedBankName = !string.IsNullOrWhiteSpace(matchedBankRes?.SourceBankName)
+                    ? matchedBankRes!.SourceBankName!
+                    : bankDisplayName;
+                var isApprovedInAccounts = string.Equals(matchedBankRes?.Status, "Approved", StringComparison.OrdinalIgnoreCase);
+
+                var resolvedBankAmount = matchedBankRes != null && matchedBankRes.Amount > 0m
+                    ? matchedBankRes.Amount
+                    : fee.Amount;
+
+                if (existingRow != null)
+                {
+                    existingRow.Amount = resolvedBankAmount;
+                    existingRow.SupplierId = null;
+                    existingRow.SupplierName = $"Direct Bank - {resolvedBankName}";
+                    existingRow.SourceBankId = matchedBankRes?.SourceBankId ?? fee.SourceBankId;
+                    existingRow.SourceBankName = resolvedBankName;
+                    if (matchedBankRes != null && matchedBankRes.PaymentId > 0)
+                        existingRow.AccountsPaymentId = matchedBankRes.PaymentId;
+                    if (isApprovedInAccounts) existingRow.Status = "verified";
+                    if (!string.IsNullOrWhiteSpace(fee.GovtFeeDescription)) existingRow.Description = fee.GovtFeeDescription;
+                    if (!string.IsNullOrWhiteSpace(fee.TransactionNo)) existingRow.PaymentReference = fee.TransactionNo;
+                    if (path != null) existingRow.PaymentProof = path;
+                    else if (!string.IsNullOrWhiteSpace(fee.ExistingPaymentProof)) existingRow.PaymentProof = fee.ExistingPaymentProof;
+                    existingRow.UpdatedAt = DateTime.UtcNow;
+                    updatedRowKeys.Add(existingRow.RowKey);
+                }
+                else
+                {
+                    var newBankFee = new SalesVisaGovtFee
+                    {
+                        RowKey = targetRowKey,
+                        SalesVisaApplicantId = firstApplicantId,
+                        AccountsPaymentId = matchedBankRes != null && matchedBankRes.PaymentId > 0 ? matchedBankRes.PaymentId : null,
+                        SupplierId = null,
+                        SupplierName = $"Direct Bank - {resolvedBankName}",
+                        SourceBankId = matchedBankRes?.SourceBankId ?? fee.SourceBankId,
+                        SourceBankName = resolvedBankName,
+                        Amount = resolvedBankAmount,
+                        Description = fee.GovtFeeDescription,
+                        PaymentReference = fee.TransactionNo,
+                        Status = isApprovedInAccounts ? "verified" : "recorded",
+                        PaymentProof = path ?? fee.ExistingPaymentProof,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _db.SalesVisaGovtFees.Add(newBankFee);
+                    updatedRowKeys.Add(targetRowKey);
+                }
+
+                if (matchedBankRes != null && matchedBankRes.PaymentId > 0)
+                {
+                    var linkExists = await _db.GovtFeePaymentLinks.AnyAsync(
+                        l => l.FeeTable == "sales_visa_govt_fees" && l.RowKey == targetRowKey, ct);
+                    if (!linkExists)
+                    {
+                        _db.GovtFeePaymentLinks.Add(new GovtFeePaymentLink
+                        {
+                            FeeTable = "sales_visa_govt_fees",
+                            RowKey = targetRowKey,
+                            AccountsPaymentId = matchedBankRes.PaymentId,
+                            AmountAtLinkTime = resolvedBankAmount,
+                            LinkedAt = DateTime.UtcNow,
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
+                }
+
+                if (isApprovedInAccounts)
+                {
+                    booking.ProcessingStatus = "Operator Work Complete";
+                    booking.UpdatedAt = DateTime.UtcNow;
+                }
+
+                continue;
             }
 
             if (existingRow != null)
@@ -1182,9 +1331,15 @@ public sealed class InternalOperationsController : ControllerBase
             }
         }
 
-        if (agentsApiClient != null)
+        if (agentsApiClient != null && !govtFees.Any(f => f.PayImmediatelyFromBank || (f.SourceBankId.HasValue && f.SourceBankId.Value > 0)))
         {
-            var syncFees = currentFees.Select(f => new TexasPortal.Application.Sales.Queries.GovtFeeSyncItem(f.Amount, f.SupplierId, f.SupplierName, f.PaymentReference, f.Description, f.RowKey)).ToList();
+            var syncFees = currentFees.Select(f => new TexasPortal.Application.Sales.Queries.GovtFeeSyncItem(
+                f.Amount,
+                f.SupplierId,
+                f.SupplierName,
+                f.PaymentReference,
+                BuildVisaGovtFeeSyncDescription(booking, visaSyncHeadName, visaSyncApplicantNames, resolvedVisaCountryName, f.Description),
+                f.RowKey)).ToList();
             var syncResults = await agentsApiClient.SyncGovtSupplierPaymentsWithDetailsAsync(booking.Id.ToString(), "Visa", request.ProcessedBy, syncFees, ct);
             if (syncResults.Count > 0)
             {
@@ -1201,7 +1356,58 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         await _db.SaveChangesAsync(ct);
+
+        var queueNotificationService = HttpContext.RequestServices.GetService<TexasPortal.Application.Common.Interfaces.IOperationalQueueNotificationService>();
+        if (queueNotificationService != null)
+        {
+            try
+            {
+                await queueNotificationService.PublishOperationalQueueChangedAsync(
+                    referenceType: TexasPortal.Contracts.Notifications.ReferenceTypes.Visa,
+                    referenceId: booking.Id.ToString(),
+                    queueType: "visa",
+                    includeOperationsRole: true,
+                    cancellationToken: ct);
+            }
+            catch { }
+        }
+
         return Ok();
+    }
+
+    private static string BuildVisaGovtFeeSyncDescription(
+        SalesVisaApplication booking,
+        string? headName,
+        string? applicantNames,
+        string? countryName,
+        string? operatorNote)
+    {
+        var docNo = !string.IsNullOrWhiteSpace(booking.DocumentNumber)
+            ? booking.DocumentNumber.Trim()
+            : $"#{booking.Id}";
+
+        var parts = new List<string> { $"Govt fee paid for Visa {docNo}" };
+        if (!string.IsNullOrWhiteSpace(headName))
+            parts.Add($"Head: {headName.Trim()}");
+        if (!string.IsNullOrWhiteSpace(applicantNames))
+            parts.Add($"Applicant: {applicantNames.Trim()}");
+        if (!string.IsNullOrWhiteSpace(countryName))
+            parts.Add($"Country: {countryName.Trim()}");
+        if (!string.IsNullOrWhiteSpace(booking.VisaPackName))
+            parts.Add($"Package: {booking.VisaPackName.Trim()}");
+
+        var note = operatorNote?.Trim();
+        if (!string.IsNullOrWhiteSpace(note) &&
+            !string.Equals(note, "INITIAL PAYMENT", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(note, "Government Payment Log", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(note, "Government Fee", StringComparison.OrdinalIgnoreCase) &&
+            !note.StartsWith("Govt fee paid for Visa", StringComparison.OrdinalIgnoreCase))
+        {
+            parts.Add($"Note: {note}");
+        }
+
+        var combined = string.Join(" | ", parts);
+        return combined.Length <= 480 ? combined : combined[..477] + "...";
     }
 
     [HttpPost("sales-visa/applicants/{firstApplicantId:long}/edit-visa-id")]
@@ -1217,7 +1423,7 @@ public sealed class InternalOperationsController : ControllerBase
                 .AnyAsync(x => x.SalesVisaApplicationId != applicant.SalesVisaApplicationId && x.GovtFeeReference == trimmedRef, ct);
             if (exists)
             {
-                return BadRequest($"Government Application / Ref No '{trimmedRef}' is already used by another visa application.");
+                return BadRequest(new { message = $"Government Application / Ref No '{trimmedRef}' is already used by another visa application." });
             }
         }
 
@@ -2049,10 +2255,37 @@ public sealed class InternalOperationsController : ControllerBase
                 if (string.IsNullOrWhiteSpace(fee.SupplierName) && HttpContext?.Request?.HasFormContentType == true)
                 {
                     var form = HttpContext.Request.Form;
-                    var suppName = GetFormValue(form, $"GovtFees[{i}].SupplierName", $"govt_fees[{i}][supplier_name]", $"govt_fees[{i}][supplierName]", $"GovtFees[{i}][supplier_name]");
-                    if (!string.IsNullOrWhiteSpace(suppName)) fee.SupplierName = suppName;
+                var suppName = GetFormValue(form, $"GovtFees[{i}].SupplierName", $"govt_fees[{i}][supplier_name]", $"govt_fees[{i}][supplierName]", $"GovtFees[{i}][supplier_name]");
+                if (!string.IsNullOrWhiteSpace(suppName)) fee.SupplierName = suppName;
+            }
+            if ((!fee.SourceBankId.HasValue || fee.SourceBankId <= 0) && HttpContext?.Request?.HasFormContentType == true)
+            {
+                var form = HttpContext.Request.Form;
+                if (long.TryParse(GetFormValue(form, $"GovtFees[{i}].SourceBankId", $"govt_fees[{i}][source_bank_id]", $"govt_fees[{i}][sourceBankId]", $"GovtFees[{i}][source_bank_id]"), out var bId) && bId > 0)
+                {
+                    fee.SourceBankId = bId;
                 }
-                if (fee.Amount >= 0 && (fee.Amount > 0 || (fee.SupplierId.HasValue && fee.SupplierId > 0) || !string.IsNullOrWhiteSpace(fee.GovtFeeDescription) || !string.IsNullOrWhiteSpace(fee.TransactionNo) || fee.PaymentProof != null || !string.IsNullOrWhiteSpace(fee.ExistingPaymentProof)))
+            }
+            if (string.IsNullOrWhiteSpace(fee.SourceBankName) && HttpContext?.Request?.HasFormContentType == true)
+            {
+                var form = HttpContext.Request.Form;
+                var bName = GetFormValue(form, $"GovtFees[{i}].SourceBankName", $"govt_fees[{i}][source_bank_name]", $"govt_fees[{i}][sourceBankName]", $"GovtFees[{i}][source_bank_name]");
+                if (!string.IsNullOrWhiteSpace(bName)) fee.SourceBankName = bName;
+            }
+            if (string.IsNullOrWhiteSpace(fee.RowKey) && HttpContext?.Request?.HasFormContentType == true)
+            {
+                var form = HttpContext.Request.Form;
+                var rk = GetFormValue(form, $"GovtFees[{i}].RowKey", $"govt_fees[{i}][row_key]", $"govt_fees[{i}][rowKey]", $"GovtFees[{i}][row_key]");
+                if (!string.IsNullOrWhiteSpace(rk)) fee.RowKey = rk;
+            }
+            if (!fee.PayImmediatelyFromBank && HttpContext?.Request?.HasFormContentType == true)
+            {
+                var form = HttpContext.Request.Form;
+                var payNowStr = GetFormValue(form, $"GovtFees[{i}].PayImmediatelyFromBank", $"govt_fees[{i}][pay_immediately_from_bank]", $"govt_fees[{i}][payImmediatelyFromBank]");
+                if (string.Equals(payNowStr, "true", StringComparison.OrdinalIgnoreCase))
+                    fee.PayImmediatelyFromBank = true;
+            }
+            if (fee.Amount >= 0 && (fee.Amount > 0 || (fee.SupplierId.HasValue && fee.SupplierId > 0) || (fee.SourceBankId.HasValue && fee.SourceBankId > 0) || !string.IsNullOrWhiteSpace(fee.GovtFeeDescription) || !string.IsNullOrWhiteSpace(fee.TransactionNo) || fee.PaymentProof != null || !string.IsNullOrWhiteSpace(fee.ExistingPaymentProof)))
                 {
                     list.Add(fee);
                 }
@@ -2076,12 +2309,22 @@ public sealed class InternalOperationsController : ControllerBase
 
             foreach (var idx in indices.OrderBy(x => x))
             {
+                var rowKey = GetFormValue(form, $"GovtFees[{idx}].RowKey", $"govt_fees[{idx}][row_key]", $"govt_fees[{idx}][rowKey]", $"GovtFees[{idx}][row_key]");
+
                 long.TryParse(
                     GetFormValue(form, $"GovtFees[{idx}].SupplierId", $"govt_fees[{idx}][supplier_id]", $"govt_fees[{idx}][supplierId]", $"GovtFees[{idx}][supplier_id]"),
                     out var suppId
                 );
 
                 var suppName = GetFormValue(form, $"GovtFees[{idx}].SupplierName", $"govt_fees[{idx}][supplier_name]", $"govt_fees[{idx}][supplierName]", $"GovtFees[{idx}][supplier_name]");
+
+                long.TryParse(
+                    GetFormValue(form, $"GovtFees[{idx}].SourceBankId", $"govt_fees[{idx}][source_bank_id]", $"govt_fees[{idx}][sourceBankId]", $"GovtFees[{idx}][source_bank_id]"),
+                    out var bankId
+                );
+                var bankName = GetFormValue(form, $"GovtFees[{idx}].SourceBankName", $"govt_fees[{idx}][source_bank_name]", $"govt_fees[{idx}][sourceBankName]", $"GovtFees[{idx}][source_bank_name]");
+                var payNowVal = GetFormValue(form, $"GovtFees[{idx}].PayImmediatelyFromBank", $"govt_fees[{idx}][pay_immediately_from_bank]", $"govt_fees[{idx}][payImmediatelyFromBank]");
+                bool payNow = string.Equals(payNowVal, "true", StringComparison.OrdinalIgnoreCase);
 
                 decimal.TryParse(
                     GetFormValue(form, $"GovtFees[{idx}].Amount", $"govt_fees[{idx}][amount]", $"GovtFees[{idx}][amount]"),
@@ -2096,12 +2339,16 @@ public sealed class InternalOperationsController : ControllerBase
 
                 IFormFile? file = GetFormFile(form, $"GovtFees[{idx}].PaymentProof", $"govt_fees[{idx}][payment_proof]", $"govtFees[{idx}][paymentProof]");
 
-                if (amount >= 0 && (amount > 0 || suppId > 0 || !string.IsNullOrWhiteSpace(desc) || !string.IsNullOrWhiteSpace(txnNo) || file != null || !string.IsNullOrWhiteSpace(existingProof)))
+                if (amount >= 0 && (amount > 0 || suppId > 0 || bankId > 0 || !string.IsNullOrWhiteSpace(desc) || !string.IsNullOrWhiteSpace(txnNo) || file != null || !string.IsNullOrWhiteSpace(existingProof)))
                 {
                     list.Add(new GovtFeeInput
                     {
+                        RowKey = rowKey,
                         SupplierId = suppId > 0 ? suppId : null,
                         SupplierName = suppName,
+                        SourceBankId = bankId > 0 ? bankId : null,
+                        SourceBankName = bankName,
+                        PayImmediatelyFromBank = payNow,
                         Amount = amount,
                         TransactionNo = txnNo ?? string.Empty,
                         GovtFeeDescription = desc,
