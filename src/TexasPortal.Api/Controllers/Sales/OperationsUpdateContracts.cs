@@ -153,3 +153,4 @@ public record OperatorCompleteVisaWorkInternalRequest(long ProcessedBy = 0);
 public record MarkVisaGovtPortalProcessingInternalRequest(long ProcessedBy = 0);
 public record MarkVisaPrintedInternalRequest(string? DescNote = null, string? Desc_Note = null, long ProcessedBy = 0);
 public record MarkVisaRejectPendingInternalRequest(string? DescNote = null, string? Desc_Note = null, long ProcessedBy = 0);
+public record MarkVisaNeedsCorrectionInternalRequest(string? DescNote = null, string? Desc_Note = null, long ProcessedBy = 0);

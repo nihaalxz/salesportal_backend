@@ -1572,6 +1572,7 @@ public sealed class OperationsReadService : IOperationsReadService
         if (s is "underreview" or "processing") return "under review";
         if (s is "operatorworkcomplete") return "operator work complete";
         if (s is "govtportalprocessing") return "govt portal processing";
+        if (s is "needscorrection" or "needs correction") return "needs correction";
         return s;
     }
 
@@ -1618,6 +1619,11 @@ public sealed class OperationsReadService : IOperationsReadService
             {
                 qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
                 qList = qList.Where(x => x.ProcessingStatus.ToLower() == "govt portal processing" || x.ProcessingStatus.ToLower() == "govt_portal_processing");
+            }
+            else if (targetStatus == "needs correction")
+            {
+                qCount = qCount.Where(x => x.ProcessingStatus.ToLower() == "needs correction" || x.ProcessingStatus.ToLower() == "needs_correction");
+                qList = qList.Where(x => x.ProcessingStatus.ToLower() == "needs correction" || x.ProcessingStatus.ToLower() == "needs_correction");
             }
             else
             {

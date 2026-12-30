@@ -1050,7 +1050,7 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normProcStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normProcStatus is "operator work complete" or "approved" or "printed" or "rejected" or "completed" or "deal cancelled")
+        if (normProcStatus is "operator work complete" or "approved" or "printed" or "rejected" or "completed" or "deal cancelled" or "needs correction")
         {
             return BadRequest(new { message = "Operator processing and initial fee entry are locked at the current status. Subsequent payments are handled in Accounts Portal." });
         }
@@ -1270,9 +1270,9 @@ public sealed class InternalOperationsController : ControllerBase
 
         var normStatus = (booking.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
         var isAlreadyApproved = normStatus == "approved";
-        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && !isAlreadyApproved)
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "needs correction" && !isAlreadyApproved)
         {
-            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete or while Govt Portal Processing (current: {booking.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be approved after Operator Work Complete, while Govt Portal Processing, or Needs Correction (current: {booking.ProcessingStatus})." });
         }
 
         var path = await SaveFileAsync(request.VisaDocument, "visa_documents", ct);
@@ -1374,6 +1374,19 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(result);
     }
 
+    [HttpPost("sales-visa/applications/{id:long}/needs-correction")]
+    public async Task<IActionResult> MarkVisaNeedsCorrection(long id, [FromBody] MarkVisaNeedsCorrectionInternalRequest? request, CancellationToken ct)
+    {
+        var note = !string.IsNullOrWhiteSpace(request?.DescNote) ? request.DescNote : request?.Desc_Note;
+        var result = await _writeService.MarkVisaNeedsCorrectionAsync(id, note, request?.ProcessedBy ?? 0, ct);
+        if (!result.Success)
+        {
+            return StatusCode(result.StatusCode > 0 ? result.StatusCode : 400, new { message = result.Message });
+        }
+
+        return Ok(result);
+    }
+
     [HttpPost("sales-visa/applications/{id:long}/reject")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> RejectVisa(long id, [FromForm] RejectVisaRequest request, CancellationToken ct)
@@ -1387,9 +1400,9 @@ public sealed class InternalOperationsController : ControllerBase
         }
 
         var normStatus = (existing.ProcessingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "reject pending" && normStatus != "rejected")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "reject pending" && normStatus != "rejected" && normStatus != "needs correction")
         {
-            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete, while Govt Portal Processing, or while Reject Pending (current: {existing.ProcessingStatus})." });
+            return BadRequest(new { message = $"Visa can only be rejected after Operator Work Complete, while Govt Portal Processing, Needs Correction, or while Reject Pending (current: {existing.ProcessingStatus})." });
         }
 
         ApplicationFile? rejectionDoc = null;

@@ -82,6 +82,15 @@ public record MarkVisaPrintedResult(
     string? Message = null
 );
 
+public record MarkVisaNeedsCorrectionResult(
+    bool Success,
+    int StatusCode,
+    long VisaId,
+    string? DocumentNumber,
+    string ProcessingStatus,
+    string? Message = null
+);
+
 public record UpdateVisaPayableAmountResult(
     bool Found,
     long Id,
@@ -135,6 +144,7 @@ public interface IOperationsWriteService
     Task<MarkVisaGovtPortalProcessingResult> MarkVisaGovtPortalProcessingAsync(long id, long processedBy, CancellationToken ct = default);
     Task<MarkVisaPrintedResult> MarkVisaPrintedAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<MarkVisaRejectPendingResult> MarkVisaRejectPendingAsync(long id, string? note, long processedBy, CancellationToken ct = default);
+    Task<MarkVisaNeedsCorrectionResult> MarkVisaNeedsCorrectionAsync(long id, string? note, long processedBy, CancellationToken ct = default);
     Task<UpdateVisaPayableAmountResult> UpdateVisaPayableAmountAsync(long id, decimal newPayable, CancellationToken ct = default);
 }
 
@@ -1709,9 +1719,9 @@ END CATCH;
             return new MarkVisaGovtPortalProcessingResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Govt Portal Processing", "Visa is already in Govt Portal Processing status.");
         }
 
-        if (normStatus != "operator work complete")
+        if (normStatus != "operator work complete" && normStatus != "needs correction")
         {
-            return new MarkVisaGovtPortalProcessingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be moved to Govt Portal Processing after Operator Work Complete (current: {booking.ProcessingStatus}).");
+            return new MarkVisaGovtPortalProcessingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be moved to Govt Portal Processing after Operator Work Complete or Needs Correction (current: {booking.ProcessingStatus}).");
         }
 
         booking.ProcessingStatus = "Govt Portal Processing";
@@ -1761,9 +1771,9 @@ END CATCH;
             return new MarkVisaPrintedResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Printed", "Visa is already in Printed status.");
         }
 
-        if (normStatus is not ("approved" or "operator work complete" or "govt portal processing"))
+        if (normStatus is not ("approved" or "operator work complete" or "govt portal processing" or "needs correction"))
         {
-            return new MarkVisaPrintedResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be marked Printed after Approved, Operator Work Complete, or Govt Portal Processing (current: {booking.ProcessingStatus}).");
+            return new MarkVisaPrintedResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be marked Printed after Approved, Operator Work Complete, Govt Portal Processing, or Needs Correction (current: {booking.ProcessingStatus}).");
         }
 
         booking.ProcessingStatus = "Printed";
@@ -1822,9 +1832,9 @@ END CATCH;
             return new MarkVisaRejectPendingResult(false, 409, id, booking.DocumentNumber, currentStatus, "Visa application has already been rejected.");
         }
 
-        if (normStatus != "operator work complete" && normStatus != "govt portal processing")
+        if (normStatus != "operator work complete" && normStatus != "govt portal processing" && normStatus != "needs correction")
         {
-            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be rejected after Operator Work Complete or while Govt Portal Processing (current: {booking.ProcessingStatus}).");
+            return new MarkVisaRejectPendingResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be rejected after Operator Work Complete, while Govt Portal Processing, or Needs Correction (current: {booking.ProcessingStatus}).");
         }
 
         booking.ProcessingStatus = "Reject Pending";
@@ -1851,6 +1861,68 @@ END CATCH;
             booking.DocumentNumber,
             booking.ProcessingStatus,
             "Visa marked Reject Pending. Accounts Portal will finalize settlement and rejection letter."
+        );
+    }
+
+    public async Task<MarkVisaNeedsCorrectionResult> MarkVisaNeedsCorrectionAsync(long id, string? note, long processedBy, CancellationToken ct = default)
+    {
+        var booking = await _db.SalesVisaApplications.FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (booking == null)
+        {
+            return new MarkVisaNeedsCorrectionResult(false, 404, id, null, "", "Visa application not found.");
+        }
+
+        if (booking.OperationClosed)
+        {
+            return new MarkVisaNeedsCorrectionResult(false, 400, id, booking.DocumentNumber, booking.ProcessingStatus ?? "", "Cannot update an operationally closed visa application.");
+        }
+
+        var currentStatus = (booking.ProcessingStatus ?? string.Empty).Trim();
+        var normStatus = currentStatus.ToLowerInvariant().Replace("_", " ");
+
+        if (normStatus == "needs correction")
+        {
+            return new MarkVisaNeedsCorrectionResult(true, 200, booking.Id, booking.DocumentNumber, booking.ProcessingStatus ?? "Needs Correction", "Visa is already in Needs Correction status.");
+        }
+
+        if (normStatus is "printed" or "rejected" or "deal cancelled" or "completed")
+        {
+            return new MarkVisaNeedsCorrectionResult(false, 409, id, booking.DocumentNumber, currentStatus, $"Cannot mark Needs Correction from terminal status '{booking.ProcessingStatus}'.");
+        }
+
+        if (normStatus is not ("operator work complete" or "govt portal processing" or "approved"))
+        {
+            return new MarkVisaNeedsCorrectionResult(false, 400, id, booking.DocumentNumber, currentStatus, $"Visa can only be marked Needs Correction after Operator Work Complete, Govt Portal Processing, or Approved (current: {booking.ProcessingStatus}).");
+        }
+
+        booking.ProcessingStatus = "Needs Correction";
+        if (!string.IsNullOrWhiteSpace(note))
+        {
+            booking.DocumentRequestNote = note.Trim();
+            booking.DocumentRequestDate = DateTime.UtcNow;
+        }
+        booking.UpdatedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: ct);
+
+        await TexasPortal.Application.Sales.Notifications.NotificationHelper.CreateStatusChangedNotificationAsync(
+            _db, booking.UserId, "visa_application", id, "needs_correction", booking.PayableAmount,
+            $"{booking.VisaPackName}", ct, booking.DocumentNumber);
+
+        return new MarkVisaNeedsCorrectionResult(
+            true,
+            200,
+            booking.Id,
+            booking.DocumentNumber,
+            booking.ProcessingStatus,
+            "Visa marked as Needs Correction."
         );
     }
 

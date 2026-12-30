@@ -211,6 +211,21 @@ public static partial class VisaResultParser
                 false);
         }
 
+        // Bahrain NPRA eVisa returns this notice when an application needs correction
+        if (visibleLower.Contains("sent back by npra for correction") ||
+            visibleLower.Contains("correct the visa application") ||
+            (visibleLower.Contains("npra") && visibleLower.Contains("for correction")))
+        {
+            return new ParsedVisaPortalResult(
+                LiveLookupOutcomes.Success,
+                "Needs Correction",
+                "The application has been sent back by NPRA for correction. Please click here to correct the visa application.",
+                extractedAppNo,
+                null,
+                "Needs Correction: Bahrain eVisa portal reported 'The application has been sent back by NPRA for correction. Please click here to correct the visa application.'",
+                false);
+        }
+
         // Check if portal only re-rendered empty enquiry form without result
         if (string.IsNullOrWhiteSpace(rawStatus) &&
             Regex.IsMatch(html, @"(?i)name\s*=\s*[""']inputForm[""']") &&
@@ -326,6 +341,15 @@ public static partial class VisaResultParser
             lower.Contains("تم إصدار") || lower.Contains("مقبول")))
         {
             return "Approved";
+        }
+
+        // Priority 5c: Sent back for correction by NPRA
+        if (lower.Contains("sent back by npra for correction") ||
+            lower.Contains("correct the visa application") ||
+            lower.Contains("needs correction") ||
+            (lower.Contains("npra") && lower.Contains("for correction")))
+        {
+            return "Needs Correction";
         }
 
         // Priority 6: Under Review / Under Processing

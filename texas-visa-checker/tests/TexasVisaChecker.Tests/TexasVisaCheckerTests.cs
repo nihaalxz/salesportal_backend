@@ -120,6 +120,18 @@ public sealed class TexasVisaCheckerTests
         var rejHtml = "<html><body><div>Application Number: 202612345</div><p>Your application cannot be completed at this time.</p></body></html>";
         Assert.Equal("Rejected", VisaResultValidator.Validate(req, VisaResultParser.ParseHtml(rejHtml, 200), sourceUrl, 50, Array.Empty<VisaCheckProgressEvent>()).GovernmentStatus);
 
+        var correctionHtml = """
+        <html><body>
+          <form name='inputForm'><input name='passportNumber'/></form>
+          <div class='alert alert-danger'>The application has been sent back by NPRA for correction. Please <a href='#'>click here</a> to correct the visa application.</div>
+        </body></html>
+        """;
+        var correctionRes = VisaResultValidator.Validate(req, VisaResultParser.ParseHtml(correctionHtml, 200), sourceUrl, 50, Array.Empty<VisaCheckProgressEvent>());
+        Assert.True(correctionRes.Success);
+        Assert.Equal(LiveLookupOutcomes.Success, correctionRes.LookupOutcome);
+        Assert.Equal("Needs Correction", correctionRes.GovernmentStatus);
+        Assert.True(correctionRes.IdentityMatched);
+
         var printedHtml = """
         <html><body>
           <nav>Pay for Application | Payment Info</nav>
