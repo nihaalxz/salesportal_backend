@@ -16,23 +16,29 @@ public sealed class CreateVisaBookingResult
 {
     public CreateVisaBookingResultStatus Status { get; }
     public VisaBookingResponse? Response { get; }
+    public BulkVisaBookingResponse? BulkResponse { get; }
     public Dictionary<string, string[]>? Errors { get; }
     public string? ConflictMessage { get; }
 
     private CreateVisaBookingResult(
         CreateVisaBookingResultStatus status,
         VisaBookingResponse? response = null,
+        BulkVisaBookingResponse? bulkResponse = null,
         Dictionary<string, string[]>? errors = null,
         string? conflictMessage = null)
     {
         Status = status;
         Response = response;
+        BulkResponse = bulkResponse;
         Errors = errors;
         ConflictMessage = conflictMessage;
     }
 
     public static CreateVisaBookingResult Success(VisaBookingResponse response) =>
         new(CreateVisaBookingResultStatus.Success, response: response);
+
+    public static CreateVisaBookingResult BulkSuccess(BulkVisaBookingResponse bulkResponse) =>
+        new(CreateVisaBookingResultStatus.Success, bulkResponse: bulkResponse);
 
     public static CreateVisaBookingResult ValidationError(Dictionary<string, string[]> errors) =>
         new(CreateVisaBookingResultStatus.ValidationError, errors: errors);

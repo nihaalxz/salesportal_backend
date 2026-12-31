@@ -64,8 +64,178 @@ public sealed class CreateVisaBookingHandler
         CancellationToken ct = default)
     {
         var request = command.Request;
+        var errors = ValidateRequest(request);
+        if (errors.Count > 0)
+            return CreateVisaBookingResult.ValidationError(errors);
 
-        // ── 1. Request Validation ──────────────────────────────────────────────
+        var jsonPayload = JsonSerializer.Serialize(request);
+        var requestHash = GetSha256Hash(command.IdempotencyKey + jsonPayload);
+
+        var (idempRecord, conflictOrCached) = await AcquireIdempotencyAsync<VisaBookingResponse>(
+            command.IdempotencyKey, requestHash, CreateVisaBookingResult.Success, ct);
+        if (conflictOrCached != null)
+            return conflictOrCached;
+
+        try
+        {
+            var result = await _executor.ExecuteAsync(async transactionCt =>
+            {
+                var clientTypeLower = (request.ClientType ?? "").ToLowerInvariant();
+                long? targetHeadId = clientTypeLower == "customer" ? request.HeadId : null;
+                long? agentId = clientTypeLower == "agent" ? request.AgentId : null;
+
+                if (clientTypeLower == "customer" && !await IsOwnedHeadAsync(targetHeadId, command.CurrentUserId, transactionCt))
+                    return CreateVisaBookingResult.HeadNotFound();
+
+                var countryName = await ResolveCountryNameAsync(request.CountryId, transactionCt);
+                var supplierNames = await ResolveSupplierNamesAsync(transactionCt);
+
+                var response = await CreateAndPersistApplicationAsync(
+                    command.CurrentUserId,
+                    command.IdempotencyKey,
+                    request,
+                    request.Applicants!,
+                    targetHeadId,
+                    agentId,
+                    clientTypeLower,
+                    countryName,
+                    supplierNames,
+                    visaGroupId: null,
+                    groupTotalCount: null,
+                    groupSequence: null,
+                    sendEmailNotification: true,
+                    transactionCt);
+
+                idempRecord!.Status = "Completed";
+                idempRecord.ResponseCode = 201;
+                idempRecord.ResponsePayload = JsonSerializer.Serialize(response);
+                _db.Entry(idempRecord).State = EntityState.Modified;
+                await _db.SaveChangesAsync(transactionCt);
+
+                return CreateVisaBookingResult.Success(response);
+            }, ct);
+
+            return result;
+        }
+        catch (Exception)
+        {
+            await MarkIdempotencyFailedAsync(idempRecord, ct);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Creates one individual SalesVisaApplication (with its own TXSVISA document number) per applicant.
+    /// When Applicants.Count &gt; 1, all created bookings share a VisaGroupId and GroupTotalCount/GroupSequence
+    /// inside a single atomic transaction.
+    /// </summary>
+    public async Task<CreateVisaBookingResult> HandleBulkAsync(
+        CreateVisaBookingCommand command,
+        CancellationToken ct = default)
+    {
+        var request = command.Request;
+        var errors = ValidateRequest(request);
+        if (errors.Count > 0)
+            return CreateVisaBookingResult.ValidationError(errors);
+
+        var jsonPayload = JsonSerializer.Serialize(request);
+        var requestHash = GetSha256Hash("bulk:" + command.IdempotencyKey + jsonPayload);
+
+        var (idempRecord, conflictOrCached) = await AcquireIdempotencyAsync<BulkVisaBookingResponse>(
+            command.IdempotencyKey, requestHash, CreateVisaBookingResult.BulkSuccess, ct);
+        if (conflictOrCached != null)
+            return conflictOrCached;
+
+        try
+        {
+            var result = await _executor.ExecuteAsync(async transactionCt =>
+            {
+                var clientTypeLower = (request.ClientType ?? "").ToLowerInvariant();
+                long? targetHeadId = clientTypeLower == "customer" ? request.HeadId : null;
+                long? agentId = clientTypeLower == "agent" ? request.AgentId : null;
+
+                if (clientTypeLower == "customer" && !await IsOwnedHeadAsync(targetHeadId, command.CurrentUserId, transactionCt))
+                    return CreateVisaBookingResult.HeadNotFound();
+
+                var countryName = await ResolveCountryNameAsync(request.CountryId, transactionCt);
+                var supplierNames = await ResolveSupplierNamesAsync(transactionCt);
+
+                var applicantsList = request.Applicants!;
+                var totalApplicants = applicantsList.Count;
+                var isGroup = totalApplicants > 1;
+                string? visaGroupId = isGroup ? Guid.NewGuid().ToString("D") : null;
+
+                var createdBookings = new List<VisaBookingResponse>(totalApplicants);
+
+                for (int i = 0; i < totalApplicants; i++)
+                {
+                    var singleList = new List<VisaApplicantRequest> { applicantsList[i] };
+                    var itemIdempKey = isGroup ? $"{command.IdempotencyKey}#{i + 1}" : command.IdempotencyKey;
+
+                    var bookingRes = await CreateAndPersistApplicationAsync(
+                        command.CurrentUserId,
+                        itemIdempKey,
+                        request,
+                        singleList,
+                        targetHeadId,
+                        agentId,
+                        clientTypeLower,
+                        countryName,
+                        supplierNames,
+                        visaGroupId: visaGroupId,
+                        groupTotalCount: isGroup ? totalApplicants : null,
+                        groupSequence: isGroup ? (i + 1) : null,
+                        sendEmailNotification: !isGroup,
+                        transactionCt);
+
+                    createdBookings.Add(bookingRes);
+                }
+
+                if (isGroup && createdBookings.Count > 0)
+                {
+                    var totalPayableAmount = createdBookings.Sum(b => b.PayableAmount);
+                    var docList = string.Join(", ", createdBookings.Select(b => b.DocumentNumber));
+                    await TexasPortal.Application.Sales.Notifications.NotificationHelper.SendHeadEmailNotificationAsync(
+                        _db,
+                        targetHeadId,
+                        agentId,
+                        "visa_application",
+                        createdBookings[0].Id,
+                        "submitted",
+                        totalPayableAmount,
+                        $"{request.VisaPackName} (Group {totalApplicants} applicants: {docList})",
+                        transactionCt,
+                        docList,
+                        isCreation: true,
+                        country: countryName);
+                }
+
+                var bulkResponse = new BulkVisaBookingResponse(
+                    VisaGroupId: visaGroupId,
+                    TotalCreated: createdBookings.Count,
+                    TotalPayableAmount: createdBookings.Sum(b => b.PayableAmount),
+                    Bookings: createdBookings);
+
+                idempRecord!.Status = "Completed";
+                idempRecord.ResponseCode = 201;
+                idempRecord.ResponsePayload = JsonSerializer.Serialize(bulkResponse);
+                _db.Entry(idempRecord).State = EntityState.Modified;
+                await _db.SaveChangesAsync(transactionCt);
+
+                return CreateVisaBookingResult.BulkSuccess(bulkResponse);
+            }, ct);
+
+            return result;
+        }
+        catch (Exception)
+        {
+            await MarkIdempotencyFailedAsync(idempRecord, ct);
+            throw;
+        }
+    }
+
+    private static Dictionary<string, string[]> ValidateRequest(CreateVisaBookingRequest request)
+    {
         var errors = new Dictionary<string, string[]>();
 
         if (request.CountryId <= 0)
@@ -79,10 +249,10 @@ public sealed class CreateVisaBookingHandler
         else if (request.VisaPackName.Length > 255)
             errors["visaPackName"] = ["VisaPackName must not exceed 255 characters."];
 
-        // ClientType validation
+        if (request.Narration is { Length: > 1000 })
+            errors["narration"] = ["Narration must not exceed 1000 characters."];
+
         var clientTypeLower = (request.ClientType ?? "").ToLowerInvariant();
-        long? agentId = clientTypeLower == "agent" ? request.AgentId : null;
-        decimal totalPayable = request.Applicants != null ? request.Applicants.Sum(a => a.Amount) : 0m;
         if (clientTypeLower != "customer" && clientTypeLower != "agent")
         {
             errors["clientType"] = ["ClientType must be 'customer' or 'agent'."];
@@ -101,7 +271,6 @@ public sealed class CreateVisaBookingHandler
             }
         }
 
-        // Payment method validation
         var methodLower = (request.PaymentMethod ?? "").ToLowerInvariant();
         var allowedMethods = new[] { "cash", "credit", "wallet", "online" };
         if (!Array.Exists(allowedMethods, m => m == methodLower))
@@ -113,20 +282,19 @@ public sealed class CreateVisaBookingHandler
             errors["bankId"] = ["BankId is required when PaymentMethod is 'online'."];
         }
 
-        // Applicants validation
         if (request.Applicants == null || request.Applicants.Count == 0)
         {
             errors["applicants"] = ["At least one applicant is required."];
         }
         else
         {
-            var hasExternal = request.Applicants!.Any(a => !a.IsInhouse);
+            var hasExternal = request.Applicants.Any(a => !a.IsInhouse);
             if (hasExternal && !request.SupplierId.HasValue)
             {
                 errors["supplierId"] = ["SupplierId is required when there are external (non-inhouse) applicants."];
             }
 
-            for (int i = 0; i < request.Applicants!.Count; i++)
+            for (int i = 0; i < request.Applicants.Count; i++)
             {
                 var app = request.Applicants[i];
 
@@ -165,38 +333,42 @@ public sealed class CreateVisaBookingHandler
 
                 if (app.IqamaHotelNo is { Length: > 255 })
                     errors[$"applicants[{i}].iqamaHotelNo"] = ["IqamaHotelNo must not exceed 255 characters."];
+
+                if (app.Narration is { Length: > 1000 })
+                    errors[$"applicants[{i}].narration"] = ["Narration must not exceed 1000 characters."];
             }
         }
 
-        if (errors.Count > 0)
-            return CreateVisaBookingResult.ValidationError(errors);
+        return errors;
+    }
 
-        // ── 2. Compute idempotency hash ───────────────────────────────────────
-        var jsonPayload = JsonSerializer.Serialize(request);
-        var requestHash = GetSha256Hash(command.IdempotencyKey + jsonPayload);
-
-        // ── 3. Idempotency check-and-insert ───────────────────────────────────
+    private async Task<(IdempotencyRecord? Record, CreateVisaBookingResult? ShortCircuit)> AcquireIdempotencyAsync<TResponse>(
+        string idempotencyKey,
+        string requestHash,
+        Func<TResponse, CreateVisaBookingResult> wrapSuccess,
+        CancellationToken ct) where TResponse : class
+    {
         IdempotencyRecord? idempRecord = null;
         try
         {
             idempRecord = await _db.IdempotencyRecords
-                .FirstOrDefaultAsync(r => r.IdempotencyKey == command.IdempotencyKey, ct);
+                .FirstOrDefaultAsync(r => r.IdempotencyKey == idempotencyKey, ct);
 
             if (idempRecord != null)
             {
                 if (idempRecord.Status == "InProgress")
-                    return CreateVisaBookingResult.IdempotencyConflict("A duplicate request is already in progress.");
+                    return (null, CreateVisaBookingResult.IdempotencyConflict("A duplicate request is already in progress."));
 
                 if (idempRecord.Status == "Completed")
                 {
                     if (idempRecord.RequestHash != requestHash)
-                        return CreateVisaBookingResult.IdempotencyConflict(
-                            "Idempotency key reuse with different request body is not allowed.");
+                        return (null, CreateVisaBookingResult.IdempotencyConflict(
+                            "Idempotency key reuse with different request body is not allowed."));
 
                     if (idempRecord.ResponsePayload != null)
                     {
-                        var cached = JsonSerializer.Deserialize<VisaBookingResponse>(idempRecord.ResponsePayload);
-                        if (cached != null) return CreateVisaBookingResult.Success(cached);
+                        var cached = JsonSerializer.Deserialize<TResponse>(idempRecord.ResponsePayload);
+                        if (cached != null) return (null, wrapSuccess(cached));
                     }
                 }
 
@@ -212,7 +384,7 @@ public sealed class CreateVisaBookingHandler
             {
                 idempRecord = new IdempotencyRecord
                 {
-                    IdempotencyKey = command.IdempotencyKey,
+                    IdempotencyKey = idempotencyKey,
                     RequestHash = requestHash,
                     Status = "InProgress",
                     CreatedAt = DateTime.UtcNow,
@@ -224,364 +396,380 @@ public sealed class CreateVisaBookingHandler
         }
         catch (DbUpdateException)
         {
-            return CreateVisaBookingResult.IdempotencyConflict("A duplicate request is already in progress.");
+            return (null, CreateVisaBookingResult.IdempotencyConflict("A duplicate request is already in progress."));
         }
 
-        // ── 4. Execute booking creation in retryable transaction ──────────────
+        return (idempRecord, null);
+    }
+
+    private async Task MarkIdempotencyFailedAsync(IdempotencyRecord? idempRecord, CancellationToken ct)
+    {
+        if (idempRecord == null) return;
         try
         {
-            var result = await _executor.ExecuteAsync(async transactionCt =>
-            {
-                // A. Resolve target Head
-                long? targetHeadId = clientTypeLower == "customer" ? request.HeadId : null;
-                Head? head = null;
-
-                if (clientTypeLower == "customer")
-                {
-                    if (targetHeadId == null)
-                        return CreateVisaBookingResult.HeadNotFound();
-
-                    head = await _db.Heads
-                        .FirstOrDefaultAsync(h => h.Id == targetHeadId && h.DeletedAt == null, transactionCt);
-
-                    if (head == null)
-                        return CreateVisaBookingResult.HeadNotFound();
-
-                    // Customer heads are strictly salesman-owned; check CreatedBy matches
-                    if (head.CreatedBy != command.CurrentUserId)
-                        return CreateVisaBookingResult.HeadNotFound();
-                }
-
-                // B. Financial calculations (server-authoritative)
-                // Total Payable is derived as sum of applicant amounts
-                var advancePaid = methodLower is "cash" or "online"
-                    ? totalPayable
-                    : 0m;
-
-                // F. Resolve supplier info
-                bool isInhouseBooking = request.Applicants != null && request.Applicants.Count > 0
-                    ? request.Applicants.All(a => a.IsInhouse)
-                    : (request.SupplierId.HasValue ? false : request.IsInhouse);
-                long? bookingSupplierId = null;
-                string? bookingSupplierName = isInhouseBooking ? "Inhouse (Pending assignment)" : null;
-
-                if (!isInhouseBooking && request.SupplierId.HasValue)
-                {
-                    bookingSupplierId = request.SupplierId.Value;
-                    try
-                    {
-                        var suppliers = await _agentsApiClient.GetSuppliersAsync(transactionCt);
-                        var supplier = suppliers.FirstOrDefault(s => s.Id == bookingSupplierId.Value);
-                        bookingSupplierName = supplier != null ? supplier.Name : ("Supplier " + bookingSupplierId.Value);
-                    }
-                    catch
-                    {
-                        bookingSupplierName = "Supplier " + bookingSupplierId.Value;
-                    }
-                }
-
-                // Calculate expected supplier cost and profits
-                decimal totalExpectedSupplierCost = 0m;
-                decimal totalProfit = 0m;
-
-                // G. Insert booking record
-                var docNo = await _documentNumberGenerator.GenerateDocumentNumberAsync("TXSVISA", "Seq_SalesVisaDocumentNo", transactionCt);
-                var booking = new SalesVisaApplication
-                {
-                    DocumentNumber = docNo,
-                    UserId = command.CurrentUserId,
-                    HeadId = targetHeadId,
-                    CountryId = request.CountryId,
-                    VisaPackId = request.VisaPackId,
-                    VisaPackName = request.VisaPackName,
-                    ClientType = request.ClientType ?? "customer",
-                    Agent = request.Agent,
-                    AgentId = agentId,
-                    ProcessingStatus = "pending",
-                    PaymentStatus = "success",
-                    PayableAmount = totalPayable,
-                    ExpectedSupplierCost = 0m, // will update post applicant loop
-                    Profit = 0m, // will update post applicant loop
-                    IsInhouse = isInhouseBooking,
-                    SupplierId = bookingSupplierId,
-                    SupplierName = bookingSupplierName,
-                    RejectionFee = 0m,
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                };
-
-                _db.SalesVisaApplications.Add(booking);
-                await _db.SaveChangesAsync(transactionCt);
-
-                // H. Persist applicants and calculate total profit
-                var applicantResponses = new List<VisaApplicantResponse>();
-
-                foreach (var appReq in request.Applicants!)
-                {
-                    if (appReq.FName == "TriggerRollbackException")
-                    {
-                        throw new InvalidOperationException("Test-only rollback trigger.");
-                    }
-
-                    var isInhouse = appReq.IsInhouse;
-                    var expectedCost = isInhouse ? 0m : appReq.ExpectedSupplierCost;
-                    var appProfit = isInhouse ? 0m : Math.Max(0m, appReq.Amount - expectedCost);
-
-                    if (!isInhouse && appProfit > 0m)
-                    {
-                        totalProfit += appProfit;
-                    }
-                    totalExpectedSupplierCost += expectedCost;
-
-                    var applicant = new SalesVisaApplicant
-                    {
-                        SalesVisaApplicationId = booking.Id,
-                        Prefix = string.IsNullOrWhiteSpace(appReq.Prefix) ? null : appReq.Prefix.Trim(),
-                        FName = string.IsNullOrWhiteSpace(appReq.FName) ? null : appReq.FName.Trim(),
-                        LName = string.IsNullOrWhiteSpace(appReq.LName) ? null : appReq.LName.Trim(),
-                        Dob = appReq.Dob,
-                        Nationality = string.IsNullOrWhiteSpace(appReq.Nationality) ? null : appReq.Nationality.Trim(),
-                        CareOf = string.IsNullOrWhiteSpace(appReq.CareOf) ? null : appReq.CareOf.Trim(),
-                        ContactNo = string.IsNullOrWhiteSpace(appReq.ContactNo) ? string.Empty : appReq.ContactNo.Trim(),
-                        EmailId = string.IsNullOrWhiteSpace(appReq.EmailId) ? string.Empty : appReq.EmailId.Trim(),
-                        PassportNo = string.IsNullOrWhiteSpace(appReq.PassportNo) ? null : appReq.PassportNo.Trim(),
-                        PassportCopy = appReq.PassportCopy,
-                        IqamaHotelNo = appReq.IqamaHotelNo,
-                        BankDoc = appReq.BankDoc,
-                        PayableAmount = appReq.Amount,
-                        UnpaidAmount = methodLower == "credit" ? appReq.Amount : 0m,
-                        SupplierCost = expectedCost,
-                        ExpectedSupplierCost = expectedCost,
-                        Profit = appProfit,
-                        IsInhouse = isInhouse,
-                        BankId = request.BankId,
-                        BankName = request.BankName,
-                        PaymentMethod = request.PaymentMethod,
-                        PaymentStatus = "success",
-                        PaymentProof = request.PaymentProof,
-                        PaymentReference = request.PaymentReference,
-                        GovtFeeStatus = "pending",
-                        CreatedAt = DateTime.UtcNow,
-                        UpdatedAt = DateTime.UtcNow
-                    };
-
-                    _db.SalesVisaApplicants.Add(applicant);
-                    await _db.SaveChangesAsync(transactionCt);
-
-                    applicantResponses.Add(new VisaApplicantResponse(
-                        applicant.Id,
-                        applicant.Prefix,
-                        applicant.FName,
-                        applicant.LName,
-                        applicant.Dob,
-                        applicant.Nationality,
-                        applicant.CareOf,
-                        applicant.ContactNo,
-                        applicant.EmailId,
-                        applicant.PassportNo,
-                        applicant.IqamaHotelNo,
-                        applicant.PayableAmount,
-                        applicant.ExpectedSupplierCost,
-                        applicant.Profit,
-                        applicant.IsInhouse,
-                        applicant.PaymentMethod,
-                        applicant.PaymentStatus,
-                        applicant.PaymentProof,
-                        applicant.PaymentReference,
-                        applicant.BankId,
-                        applicant.BankName,
-                        applicant.PassportCopy,
-                        applicant.BankDoc
-                    ));
-                }
-
-                // Update booking-level totals in DB
-                booking.ExpectedSupplierCost = totalExpectedSupplierCost;
-                booking.Profit = isInhouseBooking ? 0m : totalProfit;
-                _db.Entry(booking).State = EntityState.Modified;
-                await _db.SaveChangesAsync(transactionCt);
-
-                string? countryName = null;
-                try
-                {
-                    var visaCountries = await _agentsApiClient.GetVisaCountriesAsync(transactionCt);
-                    countryName = visaCountries?.FirstOrDefault(c => c.Id == request.CountryId)?.Name;
-                }
-                catch { }
-
-                // Process Credit / Credit Account payment method via ICustomerAccountCommandService
-                if (methodLower is "credit" or "wallet")
-                {
-                    var creditRequest = new TexasPortal.Contracts.Sales.Accounts.CreditBookingRequest(
-                        BookingId: booking.Id.ToString(),
-                        BookingNumber: docNo,
-                        BookingModule: "Visa",
-                        HeadId: (targetHeadId ?? agentId) ?? 0,
-                        HeadType: clientTypeLower == "agent" ? "Agent" : "Customer",
-                        SalesmanId: command.CurrentUserId,
-                        TotalAmount: totalPayable,
-                        CreditTerm: "Days30",
-                        AutoApplyBalance: true,
-                        IdempotencyKey: command.IdempotencyKey,
-                        Remarks: $"Credit Sale for Visa Booking #{docNo}"
-                    );
-
-                    var creditRes = await _customerAccountCommandService.AuthorizeAndProcessCreditBookingAsync(creditRequest, transactionCt);
-                    booking.PaymentStatus = creditRes.PaymentStatus;
-                    _db.Entry(booking).State = EntityState.Modified;
-                }
-                else if (clientTypeLower == "customer" && targetHeadId.HasValue)
-                {
-                    // Non-credit cash/online ledger entry
-
-                    var appNames = request.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).Where(n => !string.IsNullOrEmpty(n)).ToList();
-                    var applicantDisplay = appNames.Count switch
-                    {
-                        0 => "Applicant",
-                        1 => appNames[0],
-                        2 => $"{appNames[0]}, {appNames[1]}",
-                        _ => $"{appNames[0]} (+{appNames.Count - 1} more)"
-                    };
-
-                    var visaDesc = !string.IsNullOrWhiteSpace(countryName)
-                        ? $"Visa Application #{booking.Id}: {applicantDisplay} - {countryName} ({request.VisaPackName})"
-                        : $"Visa Application #{booking.Id}: {applicantDisplay} ({request.VisaPackName})";
-
-                    var ledger = new HeadLedger
-                    {
-                        HeadId = targetHeadId.Value,
-                        ServiceType = "Visa",
-                        ServiceId = booking.Id,
-                        Debit = totalPayable,
-                        Credit = 0m,
-                        Description = visaDesc,
-                        CreatedAt = DateTime.UtcNow
-                    };
-                    _db.HeadLedgers.Add(ledger);
-                    await _db.SaveChangesAsync(transactionCt);
-                }
-
-                // J. Salesman profit record creation
-                await _profitService.CreateEstimatedProfitRecordAsync(
-                    salesmanId: command.CurrentUserId,
-                    bookingType: "Visa",
-                    bookingId: booking.Id,
-                    documentNumber: docNo,
-                    payableAmount: totalPayable,
-                    estimatedSupplierCost: totalExpectedSupplierCost,
-                    isInhouse: isInhouseBooking,
-                    bookingCreatedAt: booking.CreatedAt ?? DateTime.UtcNow,
-                    ct: transactionCt);
-
-                // K. Cash-in-hand upsert
-                if (methodLower == "cash")
-                {
-                    var cashAffected = await _db.CashInHands
-                        .Where(c => c.UserId == command.CurrentUserId)
-                        .ExecuteUpdateAsync(
-                            s => s
-                                .SetProperty(c => c.Amount, c => c.Amount + totalPayable)
-                                .SetProperty(c => c.UpdatedAt, DateTime.UtcNow),
-                            transactionCt);
-
-                    if (cashAffected == 0)
-                    {
-                        _db.CashInHands.Add(new CashInHand
-                        {
-                            UserId = command.CurrentUserId,
-                            Amount = totalPayable,
-                            UpdatedAt = DateTime.UtcNow
-                        });
-                        await _db.SaveChangesAsync(transactionCt);
-                    }
-                }
-
-                // L. Build response and complete idempotency record
-                var response = new VisaBookingResponse(
-                    booking.Id,
-                    booking.DocumentNumber,
-                    booking.UserId,
-                    booking.CountryId,
-                    booking.VisaPackId,
-                    booking.VisaPackName,
-                    booking.ClientType ?? "customer",
-                    booking.Agent,
-                    booking.AgentId,
-                    booking.HeadId,
-                    booking.PaymentStatus,
-                    booking.ProcessingStatus,
-                    booking.PayableAmount,
-                    booking.ExpectedSupplierCost,
-                    booking.Profit,
-                    booking.SupplierId,
-                    booking.SupplierName,
-                    applicantResponses,
-                    booking.CreatedAt ?? DateTime.UtcNow
-                );
-
-                idempRecord!.Status = "Completed";
-                idempRecord.ResponseCode = 201;
-                idempRecord.ResponsePayload = JsonSerializer.Serialize(response);
-                _db.Entry(idempRecord).State = EntityState.Modified;
-
-                await _salesEntriesNotificationService.PublishBookingCreatedAsync(
-                    referenceType: ReferenceTypes.Visa,
-                    bookingId: booking.Id,
-                    headId: targetHeadId,
-                    agentId: agentId,
-                    cancellationToken: transactionCt);
-
-                if (targetHeadId.HasValue)
-                {
-                    await _outstandingNotificationService.PublishOutstandingChangedAsync(
-                        referenceType: ReferenceTypes.Visa,
-                        referenceId: booking.Id.ToString(),
-                        ownerId: targetHeadId.Value,
-                        ownerType: "customer",
-                        cancellationToken: transactionCt);
-                }
-                else if (agentId.HasValue)
-                {
-                    await _outstandingNotificationService.PublishOutstandingChangedAsync(
-                        referenceType: ReferenceTypes.Visa,
-                        referenceId: booking.Id.ToString(),
-                        ownerId: agentId.Value,
-                        ownerType: "agent",
-                        cancellationToken: transactionCt);
-                }
-
-                await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
-                    referenceType: ReferenceTypes.Visa,
-                    referenceId: booking.Id.ToString(),
-                    queueType: "visa",
-                    includeOperationsRole: true,
-                    cancellationToken: transactionCt);
-
-                await _db.SaveChangesAsync(transactionCt);
-
-                await TexasPortal.Application.Sales.Notifications.NotificationHelper.SendHeadEmailNotificationAsync(
-                    _db, targetHeadId, agentId, "visa_application", booking.Id, "submitted", totalPayable,
-                    $"{request.VisaPackName} ({request.Applicants?.Count ?? 0} applicant(s))", transactionCt, docNo, isCreation: true, country: countryName);
-
-                return CreateVisaBookingResult.Success(response);
-            }, ct);
-
-            return result;
+            idempRecord.Status = "Failed";
+            _db.Entry(idempRecord).State = EntityState.Modified;
+            await _db.SaveChangesAsync(ct);
         }
-        catch (Exception)
+        catch
         {
-            try
-            {
-                idempRecord!.Status = "Failed";
-                _db.Entry(idempRecord).State = EntityState.Modified;
-                await _db.SaveChangesAsync(ct);
-            }
-            catch
-            {
-                // Suppress secondary exception
-            }
-            throw;
+            // Suppress secondary exception
         }
+    }
+
+    private async Task<bool> IsOwnedHeadAsync(long? targetHeadId, long currentUserId, CancellationToken ct)
+    {
+        if (targetHeadId == null) return false;
+        var head = await _db.Heads
+            .AsNoTracking()
+            .FirstOrDefaultAsync(h => h.Id == targetHeadId && h.DeletedAt == null, ct);
+        return head != null && head.CreatedBy == currentUserId;
+    }
+
+    private async Task<string?> ResolveCountryNameAsync(int countryId, CancellationToken ct)
+    {
+        try
+        {
+            var visaCountries = await _agentsApiClient.GetVisaCountriesAsync(ct);
+            return visaCountries?.FirstOrDefault(c => c.Id == countryId)?.Name;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<Dictionary<long, string>> ResolveSupplierNamesAsync(CancellationToken ct)
+    {
+        var map = new Dictionary<long, string>();
+        try
+        {
+            var suppliers = await _agentsApiClient.GetSuppliersAsync(ct);
+            if (suppliers != null)
+            {
+                foreach (var s in suppliers) map[s.Id] = s.Name;
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private async Task<VisaBookingResponse> CreateAndPersistApplicationAsync(
+        long currentUserId,
+        string itemIdempotencyKey,
+        CreateVisaBookingRequest request,
+        List<VisaApplicantRequest> applicantsSlice,
+        long? targetHeadId,
+        long? agentId,
+        string clientTypeLower,
+        string? countryName,
+        IReadOnlyDictionary<long, string> supplierNames,
+        string? visaGroupId,
+        int? groupTotalCount,
+        int? groupSequence,
+        bool sendEmailNotification,
+        CancellationToken transactionCt)
+    {
+        var methodLower = (request.PaymentMethod ?? "").ToLowerInvariant();
+        var totalPayable = applicantsSlice.Sum(a => a.Amount);
+
+        bool isInhouseBooking = applicantsSlice.Count > 0
+            ? applicantsSlice.All(a => a.IsInhouse)
+            : (!request.SupplierId.HasValue && request.IsInhouse);
+        long? bookingSupplierId = null;
+        string? bookingSupplierName = isInhouseBooking ? "Inhouse (Pending assignment)" : null;
+
+        if (!isInhouseBooking && request.SupplierId.HasValue)
+        {
+            bookingSupplierId = request.SupplierId.Value;
+            bookingSupplierName = supplierNames.TryGetValue(bookingSupplierId.Value, out var sName)
+                ? sName
+                : ("Supplier " + bookingSupplierId.Value);
+        }
+
+        decimal totalExpectedSupplierCost = 0m;
+        decimal totalProfit = 0m;
+
+        var applicantNarrations = applicantsSlice
+            .Select(a => a.Narration?.Trim())
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Cast<string>()
+            .ToList();
+        var rawNarration = applicantNarrations.Count > 0
+            ? string.Join("\n", applicantNarrations)
+            : (string.IsNullOrWhiteSpace(request.Narration) ? null : request.Narration.Trim());
+        var resolvedNarration = rawNarration is { Length: > 1000 } ? rawNarration[..1000] : rawNarration;
+
+        var docNo = await _documentNumberGenerator.GenerateDocumentNumberAsync("TXSVISA", "Seq_SalesVisaDocumentNo", transactionCt);
+        var booking = new SalesVisaApplication
+        {
+            DocumentNumber = docNo,
+            UserId = currentUserId,
+            HeadId = targetHeadId,
+            CountryId = request.CountryId,
+            VisaPackId = request.VisaPackId,
+            VisaPackName = request.VisaPackName,
+            ClientType = request.ClientType ?? "customer",
+            Agent = request.Agent,
+            AgentId = agentId,
+            ProcessingStatus = "pending",
+            PaymentStatus = "success",
+            PayableAmount = totalPayable,
+            ExpectedSupplierCost = 0m,
+            Profit = 0m,
+            IsInhouse = isInhouseBooking,
+            SupplierId = bookingSupplierId,
+            SupplierName = bookingSupplierName,
+            RejectionFee = 0m,
+            Narration = resolvedNarration,
+            VisaGroupId = visaGroupId,
+            GroupTotalCount = groupTotalCount,
+            GroupSequence = groupSequence,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+
+        _db.SalesVisaApplications.Add(booking);
+        await _db.SaveChangesAsync(transactionCt);
+
+        var applicantResponses = new List<VisaApplicantResponse>(applicantsSlice.Count);
+
+        foreach (var appReq in applicantsSlice)
+        {
+            if (appReq.FName == "TriggerRollbackException")
+            {
+                throw new InvalidOperationException("Test-only rollback trigger.");
+            }
+
+            var isInhouse = appReq.IsInhouse;
+            var expectedCost = isInhouse ? 0m : appReq.ExpectedSupplierCost;
+            var appProfit = isInhouse ? 0m : Math.Max(0m, appReq.Amount - expectedCost);
+
+            if (!isInhouse && appProfit > 0m)
+            {
+                totalProfit += appProfit;
+            }
+            totalExpectedSupplierCost += expectedCost;
+
+            var applicant = new SalesVisaApplicant
+            {
+                SalesVisaApplicationId = booking.Id,
+                Prefix = string.IsNullOrWhiteSpace(appReq.Prefix) ? null : appReq.Prefix.Trim(),
+                FName = string.IsNullOrWhiteSpace(appReq.FName) ? null : appReq.FName.Trim(),
+                LName = string.IsNullOrWhiteSpace(appReq.LName) ? null : appReq.LName.Trim(),
+                Dob = appReq.Dob,
+                Nationality = string.IsNullOrWhiteSpace(appReq.Nationality) ? null : appReq.Nationality.Trim(),
+                CareOf = string.IsNullOrWhiteSpace(appReq.CareOf) ? null : appReq.CareOf.Trim(),
+                ContactNo = string.IsNullOrWhiteSpace(appReq.ContactNo) ? string.Empty : appReq.ContactNo.Trim(),
+                EmailId = string.IsNullOrWhiteSpace(appReq.EmailId) ? string.Empty : appReq.EmailId.Trim(),
+                PassportNo = string.IsNullOrWhiteSpace(appReq.PassportNo) ? null : appReq.PassportNo.Trim(),
+                PassportCopy = appReq.PassportCopy,
+                IqamaHotelNo = appReq.IqamaHotelNo,
+                BankDoc = appReq.BankDoc,
+                PayableAmount = appReq.Amount,
+                UnpaidAmount = methodLower == "credit" ? appReq.Amount : 0m,
+                SupplierCost = expectedCost,
+                ExpectedSupplierCost = expectedCost,
+                Profit = appProfit,
+                IsInhouse = isInhouse,
+                BankId = request.BankId,
+                BankName = request.BankName,
+                PaymentMethod = request.PaymentMethod,
+                PaymentStatus = "success",
+                PaymentProof = request.PaymentProof,
+                PaymentReference = request.PaymentReference,
+                GovtFeeStatus = "pending",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+
+            _db.SalesVisaApplicants.Add(applicant);
+            await _db.SaveChangesAsync(transactionCt);
+
+            applicantResponses.Add(new VisaApplicantResponse(
+                applicant.Id,
+                applicant.Prefix,
+                applicant.FName,
+                applicant.LName,
+                applicant.Dob,
+                applicant.Nationality,
+                applicant.CareOf,
+                applicant.ContactNo,
+                applicant.EmailId,
+                applicant.PassportNo,
+                applicant.IqamaHotelNo,
+                applicant.PayableAmount,
+                applicant.ExpectedSupplierCost,
+                applicant.Profit,
+                applicant.IsInhouse,
+                applicant.PaymentMethod,
+                applicant.PaymentStatus,
+                applicant.PaymentProof,
+                applicant.PaymentReference,
+                applicant.BankId,
+                applicant.BankName,
+                applicant.PassportCopy,
+                applicant.BankDoc
+            ));
+        }
+
+        booking.ExpectedSupplierCost = totalExpectedSupplierCost;
+        booking.Profit = isInhouseBooking ? 0m : totalProfit;
+        _db.Entry(booking).State = EntityState.Modified;
+        await _db.SaveChangesAsync(transactionCt);
+
+        if (methodLower is "credit" or "wallet")
+        {
+            var creditRequest = new TexasPortal.Contracts.Sales.Accounts.CreditBookingRequest(
+                BookingId: booking.Id.ToString(),
+                BookingNumber: docNo,
+                BookingModule: "Visa",
+                HeadId: (targetHeadId ?? agentId) ?? 0,
+                HeadType: clientTypeLower == "agent" ? "Agent" : "Customer",
+                SalesmanId: currentUserId,
+                TotalAmount: totalPayable,
+                CreditTerm: "Days30",
+                AutoApplyBalance: true,
+                IdempotencyKey: itemIdempotencyKey,
+                Remarks: $"Credit Sale for Visa Booking #{docNo}"
+            );
+
+            var creditRes = await _customerAccountCommandService.AuthorizeAndProcessCreditBookingAsync(creditRequest, transactionCt);
+            booking.PaymentStatus = creditRes.PaymentStatus;
+            _db.Entry(booking).State = EntityState.Modified;
+        }
+        else if (clientTypeLower == "customer" && targetHeadId.HasValue)
+        {
+            var appNames = applicantsSlice
+                .Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim())
+                .Where(n => !string.IsNullOrEmpty(n))
+                .ToList();
+            var applicantDisplay = appNames.Count switch
+            {
+                0 => "Applicant",
+                1 => appNames[0],
+                2 => $"{appNames[0]}, {appNames[1]}",
+                _ => $"{appNames[0]} (+{appNames.Count - 1} more)"
+            };
+
+            var visaDesc = !string.IsNullOrWhiteSpace(countryName)
+                ? $"Visa Application #{booking.Id}: {applicantDisplay} - {countryName} ({request.VisaPackName})"
+                : $"Visa Application #{booking.Id}: {applicantDisplay} ({request.VisaPackName})";
+
+            var ledger = new HeadLedger
+            {
+                HeadId = targetHeadId.Value,
+                ServiceType = "Visa",
+                ServiceId = booking.Id,
+                Debit = totalPayable,
+                Credit = 0m,
+                Description = visaDesc,
+                CreatedAt = DateTime.UtcNow
+            };
+            _db.HeadLedgers.Add(ledger);
+            await _db.SaveChangesAsync(transactionCt);
+        }
+
+        await _profitService.CreateEstimatedProfitRecordAsync(
+            salesmanId: currentUserId,
+            bookingType: "Visa",
+            bookingId: booking.Id,
+            documentNumber: docNo,
+            payableAmount: totalPayable,
+            estimatedSupplierCost: totalExpectedSupplierCost,
+            isInhouse: isInhouseBooking,
+            bookingCreatedAt: booking.CreatedAt ?? DateTime.UtcNow,
+            ct: transactionCt);
+
+        if (methodLower == "cash")
+        {
+            var cashAffected = await _db.CashInHands
+                .Where(c => c.UserId == currentUserId)
+                .ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(c => c.Amount, c => c.Amount + totalPayable)
+                        .SetProperty(c => c.UpdatedAt, DateTime.UtcNow),
+                    transactionCt);
+
+            if (cashAffected == 0)
+            {
+                _db.CashInHands.Add(new CashInHand
+                {
+                    UserId = currentUserId,
+                    Amount = totalPayable,
+                    UpdatedAt = DateTime.UtcNow
+                });
+                await _db.SaveChangesAsync(transactionCt);
+            }
+        }
+
+        await _salesEntriesNotificationService.PublishBookingCreatedAsync(
+            referenceType: ReferenceTypes.Visa,
+            bookingId: booking.Id,
+            headId: targetHeadId,
+            agentId: agentId,
+            cancellationToken: transactionCt);
+
+        if (targetHeadId.HasValue)
+        {
+            await _outstandingNotificationService.PublishOutstandingChangedAsync(
+                referenceType: ReferenceTypes.Visa,
+                referenceId: booking.Id.ToString(),
+                ownerId: targetHeadId.Value,
+                ownerType: "customer",
+                cancellationToken: transactionCt);
+        }
+        else if (agentId.HasValue)
+        {
+            await _outstandingNotificationService.PublishOutstandingChangedAsync(
+                referenceType: ReferenceTypes.Visa,
+                referenceId: booking.Id.ToString(),
+                ownerId: agentId.Value,
+                ownerType: "agent",
+                cancellationToken: transactionCt);
+        }
+
+        await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
+            referenceType: ReferenceTypes.Visa,
+            referenceId: booking.Id.ToString(),
+            queueType: "visa",
+            includeOperationsRole: true,
+            cancellationToken: transactionCt);
+
+        await _db.SaveChangesAsync(transactionCt);
+
+        if (sendEmailNotification)
+        {
+            await TexasPortal.Application.Sales.Notifications.NotificationHelper.SendHeadEmailNotificationAsync(
+                _db, targetHeadId, agentId, "visa_application", booking.Id, "submitted", totalPayable,
+                $"{request.VisaPackName} ({applicantsSlice.Count} applicant(s))", transactionCt, docNo, isCreation: true, country: countryName);
+        }
+
+        return new VisaBookingResponse(
+            booking.Id,
+            booking.DocumentNumber,
+            booking.UserId,
+            booking.CountryId,
+            booking.VisaPackId,
+            booking.VisaPackName,
+            booking.ClientType ?? "customer",
+            booking.Agent,
+            booking.AgentId,
+            booking.HeadId,
+            booking.PaymentStatus,
+            booking.ProcessingStatus,
+            booking.PayableAmount,
+            booking.ExpectedSupplierCost,
+            booking.Profit,
+            booking.SupplierId,
+            booking.SupplierName,
+            applicantResponses,
+            booking.CreatedAt ?? DateTime.UtcNow,
+            booking.Narration,
+            booking.VisaGroupId,
+            booking.GroupTotalCount,
+            booking.GroupSequence
+        );
     }
 
     private static string GetSha256Hash(string input)

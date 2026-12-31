@@ -98,6 +98,11 @@ public sealed class VisaApplicationSummaryResponse
     public long? SupplierId { get; set; }
     public string? SupplierName { get; set; }
     public string? Supplier { get; set; }
+    public string? Narration { get; init; }
+    public string? VisaGroupId { get; init; }
+    public int? GroupTotalCount { get; init; }
+    public int? GroupSequence { get; init; }
+    public bool IsGroupVisa { get; init; }
 }
 
 public sealed class VfsAppointmentSummaryResponse
@@ -422,12 +427,28 @@ public sealed class VisaApplicationDetailResponse
     public decimal? PurchaseReturnAmount { get; set; }
     public DateTime? CreatedAt { get; init; }
     public DateTime? UpdatedAt { get; init; }
+    public string? Narration { get; init; }
     public string? AssignedOperatorName { get; set; }
     public DateTime? AssignedAt { get; set; }
     public OperationalAssignmentStatus? AssignmentStatus { get; set; }
+    public string? VisaGroupId { get; init; }
+    public int? GroupTotalCount { get; init; }
+    public int? GroupSequence { get; init; }
+    public bool IsGroupVisa { get; init; }
+    public System.Collections.Generic.List<VisaGroupSiblingResponse> GroupSiblings { get; init; } = new();
     public System.Collections.Generic.List<VisaApplicantResponse> Applicants { get; init; } = new();
     public System.Collections.Generic.List<GovtFeeDetailResponse> GovtFees { get; set; } = new();
 }
+
+public sealed record VisaGroupSiblingResponse(
+    long Id,
+    string DocumentNumber,
+    int? GroupSequence,
+    string? ApplicantName,
+    string? PassportNo,
+    string ProcessingStatus,
+    decimal PayableAmount
+);
 
 public sealed class VfsAppointmentDetailResponse
 {
@@ -621,4 +642,8 @@ public sealed class UnifiedBookingSummaryResponse
     public decimal PayableAmount { get; init; }
     public DateTime? TravelOrEventDate { get; init; }
     public DateTime? CreatedAt { get; init; }
+    public string? VisaGroupId { get; init; }
+    public int? GroupTotalCount { get; init; }
+    public int? GroupSequence { get; init; }
+    public bool IsGroupVisa { get; init; }
 }

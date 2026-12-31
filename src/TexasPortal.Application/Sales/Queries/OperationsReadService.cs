@@ -1859,7 +1859,11 @@ public sealed class OperationsReadService : IOperationsReadService
                 x.CreatedAt,
                 x.VisaDocument,
                 x.SupplierId,
-                x.SupplierName
+                x.SupplierName,
+                x.Narration,
+                x.VisaGroupId,
+                x.GroupTotalCount,
+                x.GroupSequence
             })
             .ToListAsync(ct);
 
@@ -1902,7 +1906,12 @@ public sealed class OperationsReadService : IOperationsReadService
             VisaDocument = x.VisaDocument,
             SupplierId = x.SupplierId,
             SupplierName = x.SupplierName,
-            Supplier = x.SupplierName
+            Supplier = x.SupplierName,
+            Narration = x.Narration,
+            VisaGroupId = x.VisaGroupId,
+            GroupTotalCount = x.GroupTotalCount,
+            GroupSequence = x.GroupSequence,
+            IsGroupVisa = (x.GroupTotalCount ?? 0) > 1 || x.ApplicantCount > 1
         };
         }).ToList();
 
@@ -2098,6 +2107,10 @@ public sealed class OperationsReadService : IOperationsReadService
                 SupplierId = x.SupplierId,
                 SupplierName = x.SupplierName,
                 RejectionFee = x.RejectionFee,
+                Narration = x.Narration,
+                VisaGroupId = x.VisaGroupId,
+                GroupTotalCount = x.GroupTotalCount,
+                GroupSequence = x.GroupSequence,
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt,
                 Applicants = x.Applicants.Select(p => new VisaApplicantResponse(
@@ -2221,6 +2234,31 @@ public sealed class OperationsReadService : IOperationsReadService
                 ? result.RejectionFee
                 : (result.PayableAmount - effectiveSupplierCost);
 
+            var groupSiblings = new List<VisaGroupSiblingResponse>();
+            if (!string.IsNullOrWhiteSpace(result.VisaGroupId))
+            {
+                using var siblingDb = _dbContextFactory.CreateDbContext();
+                groupSiblings = await siblingDb.SalesVisaApplications
+                    .AsNoTracking()
+                    .Where(s => s.VisaGroupId == result.VisaGroupId)
+                    .OrderBy(s => s.GroupSequence ?? int.MaxValue)
+                    .ThenBy(s => s.Id)
+                    .Select(s => new VisaGroupSiblingResponse(
+                        s.Id,
+                        s.DocumentNumber,
+                        s.GroupSequence,
+                        s.Applicants.OrderBy(a => a.Id)
+                            .Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim())
+                            .FirstOrDefault(),
+                        s.Applicants.OrderBy(a => a.Id)
+                            .Select(a => a.PassportNo)
+                            .FirstOrDefault(),
+                        s.ProcessingStatus,
+                        s.PayableAmount
+                    ))
+                    .ToListAsync(ct);
+            }
+
             return new VisaApplicationDetailResponse
             {
                 Id = result.Id,
@@ -2262,6 +2300,12 @@ public sealed class OperationsReadService : IOperationsReadService
                 AssignedOperatorName = assignedOpName,
                 AssignedAt = assignedAt,
                 AssignmentStatus = assignStatus,
+                Narration = result.Narration,
+                VisaGroupId = result.VisaGroupId,
+                GroupTotalCount = result.GroupTotalCount,
+                GroupSequence = result.GroupSequence,
+                IsGroupVisa = (result.GroupTotalCount ?? 0) > 1 || result.Applicants.Count > 1,
+                GroupSiblings = groupSiblings,
                 Applicants = result.Applicants,
                 GovtFees = govtFees
             };

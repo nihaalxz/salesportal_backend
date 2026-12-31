@@ -38,6 +38,10 @@ public class SalesVisaApplication : IUserOwned
     public long? SupplierId { get; set; }
     public string? SupplierName { get; set; }
     public decimal RejectionFee { get; set; }
+    public string? Narration { get; set; }
+    public string? VisaGroupId { get; set; }
+    public int? GroupTotalCount { get; set; }
+    public int? GroupSequence { get; set; }
     public DateTime? CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
 

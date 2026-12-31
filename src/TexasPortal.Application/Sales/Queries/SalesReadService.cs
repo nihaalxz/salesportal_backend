@@ -1116,7 +1116,11 @@ public sealed class SalesReadService : ISalesReadService
                 ApplicantCount = x.Applicants.Count(),
                 ApplicantNames = x.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).ToList(),
                 x.CreatedAt,
-                x.VisaDocument
+                x.VisaDocument,
+                x.Narration,
+                x.VisaGroupId,
+                x.GroupTotalCount,
+                x.GroupSequence
             })
             .ToListAsync(ct);
 
@@ -1144,7 +1148,12 @@ public sealed class SalesReadService : ISalesReadService
                 ApplicantCount = x.ApplicantCount,
                 ApplicantNames = string.Join(", ", x.ApplicantNames.Where(n => !string.IsNullOrWhiteSpace(n))),
                 CreatedAt = x.CreatedAt,
-                VisaDocument = x.VisaDocument
+                VisaDocument = x.VisaDocument,
+                Narration = x.Narration,
+                VisaGroupId = x.VisaGroupId,
+                GroupTotalCount = x.GroupTotalCount,
+                GroupSequence = x.GroupSequence,
+                IsGroupVisa = (x.GroupTotalCount ?? 0) > 1 || x.ApplicantCount > 1
             };
         }).ToList();
 
@@ -1793,6 +1802,10 @@ public sealed class SalesReadService : ISalesReadService
                 SupplierId = x.SupplierId,
                 SupplierName = x.SupplierName,
                 RejectionFee = x.RejectionFee,
+                Narration = x.Narration,
+                VisaGroupId = x.VisaGroupId,
+                GroupTotalCount = x.GroupTotalCount,
+                GroupSequence = x.GroupSequence,
                 CreatedAt = x.CreatedAt,
                 UpdatedAt = x.UpdatedAt,
                 Applicants = x.Applicants.Select(p => new VisaApplicantResponse(
@@ -1887,6 +1900,30 @@ public sealed class SalesReadService : ISalesReadService
             }
             var effectiveProfit = result.PayableAmount - effectiveSupplierCost;
 
+            var groupSiblings = new List<VisaGroupSiblingResponse>();
+            if (!string.IsNullOrWhiteSpace(result.VisaGroupId))
+            {
+                groupSiblings = await _db.SalesVisaApplications
+                    .AsNoTracking()
+                    .Where(s => s.UserId == userId && s.VisaGroupId == result.VisaGroupId)
+                    .OrderBy(s => s.GroupSequence ?? int.MaxValue)
+                    .ThenBy(s => s.Id)
+                    .Select(s => new VisaGroupSiblingResponse(
+                        s.Id,
+                        s.DocumentNumber,
+                        s.GroupSequence,
+                        s.Applicants.OrderBy(a => a.Id)
+                            .Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim())
+                            .FirstOrDefault(),
+                        s.Applicants.OrderBy(a => a.Id)
+                            .Select(a => a.PassportNo)
+                            .FirstOrDefault(),
+                        s.ProcessingStatus,
+                        s.PayableAmount
+                    ))
+                    .ToListAsync(ct);
+            }
+
             return new VisaApplicationDetailResponse
             {
                 Id = result.Id,
@@ -1932,6 +1969,12 @@ public sealed class SalesReadService : ISalesReadService
                 AssignedOperatorName = assignedOpName,
                 AssignedAt = assignedAt,
                 AssignmentStatus = assignStatus,
+                Narration = result.Narration,
+                VisaGroupId = result.VisaGroupId,
+                GroupTotalCount = result.GroupTotalCount,
+                GroupSequence = result.GroupSequence,
+                IsGroupVisa = (result.GroupTotalCount ?? 0) > 1 || result.Applicants.Count > 1,
+                GroupSiblings = groupSiblings,
                 Applicants = result.Applicants
             };
         }
@@ -3811,14 +3854,16 @@ public sealed class SalesReadService : ISalesReadService
                     Applicants = x.Applicants.Select(a => ((a.FName ?? "") + " " + (a.LName ?? "")).Trim()).ToList(),
                     PaymentMethod = x.Applicants.OrderBy(a => a.Id).Select(a => a.PaymentMethod).FirstOrDefault(),
                     x.PaymentStatus, x.ProcessingStatus,
-                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt
+                    x.IsDealClosed, x.OperationClosed, x.PayableAmount, x.CreatedAt,
+                    x.VisaGroupId, x.GroupTotalCount, x.GroupSequence
                 })
                 .ToListAsync(ct);
 
             foreach (var v in visas)
             {
                 var cName = countryMap.TryGetValue(v.CountryId, out var cn) ? cn : null;
-                var aNames = string.Join(", ", v.Applicants.Where(n => !string.IsNullOrWhiteSpace(n)));
+                var applicantNameList = v.Applicants.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+                var aNames = string.Join(", ", applicantNameList);
                 var details = !string.IsNullOrWhiteSpace(v.VisaPackName) && !string.IsNullOrWhiteSpace(cName)
                     ? $"{v.VisaPackName} ({cName})"
                     : (v.VisaPackName ?? cName);
@@ -3838,7 +3883,11 @@ public sealed class SalesReadService : ISalesReadService
                     OperationClosed = v.OperationClosed,
                     PayableAmount = v.PayableAmount,
                     TravelOrEventDate = null,
-                    CreatedAt = v.CreatedAt
+                    CreatedAt = v.CreatedAt,
+                    VisaGroupId = v.VisaGroupId,
+                    GroupTotalCount = v.GroupTotalCount,
+                    GroupSequence = v.GroupSequence,
+                    IsGroupVisa = (v.GroupTotalCount ?? 0) > 1 || v.Applicants.Count > 1
                 };
             }
         }

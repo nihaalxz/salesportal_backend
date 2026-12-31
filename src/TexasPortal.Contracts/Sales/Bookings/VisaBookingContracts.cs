@@ -21,7 +21,8 @@ public sealed record VisaApplicantRequest(
     decimal ExpectedSupplierCost,
     bool IsInhouse,
     string? PassportCopy = null,
-    string? BankDoc = null
+    string? BankDoc = null,
+    string? Narration = null
 );
 
 /// <summary>
@@ -42,7 +43,8 @@ public sealed record CreateVisaBookingRequest(
     string? PaymentReference,
     long? SupplierId, // booking-level supplier
     List<VisaApplicantRequest> Applicants,
-    bool IsInhouse = false
+    bool IsInhouse = false,
+    string? Narration = null
 );
 
 /// <summary>
@@ -97,7 +99,18 @@ public sealed record VisaBookingResponse(
     long? SupplierId,
     string? SupplierName,
     List<VisaApplicantResponse> Applicants,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? Narration = null,
+    string? VisaGroupId = null,
+    int? GroupTotalCount = null,
+    int? GroupSequence = null
+);
+
+public sealed record BulkVisaBookingResponse(
+    string? VisaGroupId,
+    int TotalCreated,
+    decimal TotalPayableAmount,
+    List<VisaBookingResponse> Bookings
 );
 
 public sealed record VisaCountryMasterResponse(

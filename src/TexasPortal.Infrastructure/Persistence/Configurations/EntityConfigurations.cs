@@ -309,8 +309,14 @@ public class SalesVisaApplicationConfiguration : IEntityTypeConfiguration<SalesV
         builder.Property(x => x.SupplierId).HasColumnName("supplier_id");
         builder.Property(x => x.SupplierName).HasColumnName("supplier_name").HasMaxLength(255);
         builder.Property(x => x.RejectionFee).HasColumnName("rejection_fee").HasPrecision(15, 3);
+        builder.Property(x => x.Narration).HasColumnName("narration").HasMaxLength(1000);
+        builder.Property(x => x.VisaGroupId).HasColumnName("visa_group_id").HasMaxLength(36);
+        builder.Property(x => x.GroupTotalCount).HasColumnName("group_total_count");
+        builder.Property(x => x.GroupSequence).HasColumnName("group_sequence");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at");
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+
+        builder.HasIndex(x => x.VisaGroupId).HasDatabaseName("IX_sales_visa_applications_visa_group_id");
 
         builder.HasOne(x => x.User)
             .WithMany()

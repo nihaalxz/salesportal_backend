@@ -348,6 +348,7 @@ public sealed class BookingsController : ControllerBase
 
     /// <summary>Creates a new visa booking application with applicants, idempotency, and financial checks.</summary>
     [HttpPost("visas")]
+    [RequestSizeLimit(104_857_600)]
     [ProducesResponseType(typeof(VisaBookingResponse), 201)]
     [ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(409), ProducesResponseType(422)]
     public async Task<IActionResult> CreateVisa(
@@ -365,17 +366,68 @@ public sealed class BookingsController : ControllerBase
 
         if (!TryGetUserId(out var userId)) return Unauthorized();
 
+        try
+        {
+            request = await SaveVisaBookingFilesAsync(request, ct);
+        }
+        catch (System.ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Bad Request", Detail = ex.Message });
+        }
+
+        var command = new CreateVisaBookingCommand(userId, idempotencyKey, request);
+        var result = await _createVisaBookingHandler.HandleAsync(command, ct);
+
+        return MapVisaCreationResult(
+            result,
+            res => Created($"/api/sales/bookings/visas/{res.Response!.Id}", res.Response));
+    }
+
+    /// <summary>Creates individual visa bookings (one per applicant) under the same head, country, and package, grouped when applicants &gt; 1.</summary>
+    [HttpPost("visas/bulk")]
+    [RequestSizeLimit(104_857_600)]
+    [ProducesResponseType(typeof(BulkVisaBookingResponse), 201)]
+    [ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(409), ProducesResponseType(422)]
+    public async Task<IActionResult> CreateVisasBulk(
+        [FromBody] CreateVisaBookingRequest request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+            return BadRequest(new ProblemDetails
+            {
+                Status = 400,
+                Title = "Bad Request",
+                Detail = "Idempotency-Key header is required."
+            });
+
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+
+        try
+        {
+            request = await SaveVisaBookingFilesAsync(request, ct);
+        }
+        catch (System.ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Bad Request", Detail = ex.Message });
+        }
+
+        var command = new CreateVisaBookingCommand(userId, idempotencyKey, request);
+        var result = await _createVisaBookingHandler.HandleBulkAsync(command, ct);
+
+        return MapVisaCreationResult(
+            result,
+            res => StatusCode(201, res.BulkResponse));
+    }
+
+    private async Task<CreateVisaBookingRequest> SaveVisaBookingFilesAsync(
+        CreateVisaBookingRequest request,
+        CancellationToken ct)
+    {
         if (!string.IsNullOrWhiteSpace(request.PaymentProof))
         {
-            try
-            {
-                var savedPath = await Base64FileHelper.SavePaymentProofAsync(request.PaymentProof, _env.WebRootPath, ct);
-                request = request with { PaymentProof = savedPath };
-            }
-            catch (ArgumentException ex)
-            {
-                return BadRequest(new ProblemDetails { Status = 400, Title = "Bad Request", Detail = ex.Message });
-            }
+            var savedPath = await Base64FileHelper.SavePaymentProofAsync(request.PaymentProof, _env.WebRootPath, ct);
+            request = request with { PaymentProof = savedPath };
         }
 
         if (request.Applicants != null && request.Applicants.Count > 0)
@@ -405,13 +457,16 @@ public sealed class BookingsController : ControllerBase
             request = request with { Applicants = updatedApplicants };
         }
 
-        var command = new CreateVisaBookingCommand(userId, idempotencyKey, request);
-        var result = await _createVisaBookingHandler.HandleAsync(command, ct);
+        return request;
+    }
 
+    private IActionResult MapVisaCreationResult(
+        CreateVisaBookingResult result,
+        System.Func<CreateVisaBookingResult, IActionResult> onSuccess)
+    {
         return result.Status switch
         {
-            CreateVisaBookingResultStatus.Success =>
-                Created($"/api/sales/bookings/visas/{result.Response!.Id}", result.Response),
+            CreateVisaBookingResultStatus.Success => onSuccess(result),
 
             CreateVisaBookingResultStatus.ValidationError =>
                 ValidationProblem(new ValidationProblemDetails(result.Errors!)),

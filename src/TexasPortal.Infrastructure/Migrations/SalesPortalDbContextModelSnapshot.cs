@@ -3233,6 +3233,14 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("decimal(15,3)")
                         .HasColumnName("expected_supplier_cost");
 
+                    b.Property<int?>("GroupSequence")
+                        .HasColumnType("int")
+                        .HasColumnName("group_sequence");
+
+                    b.Property<int?>("GroupTotalCount")
+                        .HasColumnType("int")
+                        .HasColumnName("group_total_count");
+
                     b.Property<long?>("HeadId")
                         .HasColumnType("bigint")
                         .HasColumnName("head_id");
@@ -3244,6 +3252,11 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.Property<bool>("IsInhouse")
                         .HasColumnType("bit")
                         .HasColumnName("is_inhouse");
+
+                    b.Property<string>("Narration")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)")
+                        .HasColumnName("narration");
 
                     b.Property<bool>("OperationClosed")
                         .HasColumnType("bit")
@@ -3325,6 +3338,11 @@ namespace TexasPortal.Infrastructure.Migrations
                         .HasColumnType("nvarchar(255)")
                         .HasColumnName("visa_document");
 
+                    b.Property<string>("VisaGroupId")
+                        .HasMaxLength(36)
+                        .HasColumnType("nvarchar(36)")
+                        .HasColumnName("visa_group_id");
+
                     b.Property<int>("VisaPackId")
                         .HasColumnType("int")
                         .HasColumnName("visa_pack_id");
@@ -3344,6 +3362,9 @@ namespace TexasPortal.Infrastructure.Migrations
                     b.HasIndex("HeadId");
 
                     b.HasIndex("UserId");
+
+                    b.HasIndex("VisaGroupId")
+                        .HasDatabaseName("IX_sales_visa_applications_visa_group_id");
 
                     b.ToTable("sales_visa_applications", (string)null);
                 });

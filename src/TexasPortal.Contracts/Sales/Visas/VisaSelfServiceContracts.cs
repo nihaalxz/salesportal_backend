@@ -101,7 +101,11 @@ public sealed record AiTrackedVisaItemDto(
     DateTime? PrintDeadlineUtc = null,
     string? HeadMobileNo = null,
     long? HeadId = null,
-    long? AgentId = null
+    long? AgentId = null,
+    string? VisaGroupId = null,
+    int? GroupTotalCount = null,
+    int? GroupSequence = null,
+    bool IsGroupVisa = false
 );
 
 public sealed record AiTrackedVisaSummaryCountsDto(

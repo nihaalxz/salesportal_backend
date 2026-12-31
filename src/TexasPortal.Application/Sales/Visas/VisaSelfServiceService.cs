@@ -629,7 +629,11 @@ public sealed class VisaSelfServiceService : IVisaSelfServiceService
                 PrintDeadlineUtc: printDeadlineUtc,
                 HeadMobileNo: headMobileNo,
                 HeadId: app.HeadId,
-                AgentId: app.AgentId
+                AgentId: app.AgentId,
+                VisaGroupId: app.VisaGroupId,
+                GroupTotalCount: app.GroupTotalCount,
+                GroupSequence: app.GroupSequence,
+                IsGroupVisa: (app.GroupTotalCount ?? 0) > 1 || app.Applicants.Count > 1
             ));
         }
 
