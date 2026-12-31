@@ -1834,6 +1834,10 @@ public sealed class InternalOperationsController : ControllerBase
 
         var status = request.Status.ToLower();
         booking.ProcessingStatus = status;
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(status))
+        {
+            booking.IsDealClosed = true;
+        }
 
         if (status == "completed")
         {
@@ -1928,6 +1932,10 @@ public sealed class InternalOperationsController : ControllerBase
 
         var status = request.Status.ToLower();
         booking.ProcessingStatus = status;
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(status))
+        {
+            booking.IsDealClosed = true;
+        }
         booking.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync(ct);
@@ -3137,11 +3145,21 @@ public sealed class InternalOperationsController : ControllerBase
     {
         var normType = (serviceType ?? string.Empty).ToLowerInvariant().Replace("-", "_");
         var status = request.Status?.Trim().ToLowerInvariant() ?? string.Empty;
+        var targetProcessingStatus = request.TargetProcessingStatus?.Trim().ToLowerInvariant();
         
-        bool targetClosed = request.IsDealClosed ?? (status == "completed" || status == "closed" || status == "deal_closed" || status == "locked");
-        if (status == "under review" || status == "open" || status == "unlocked")
+        bool targetClosed = request.IsDealClosed ?? (status == "completed" || status == "closed" || status == "deal_closed" || status == "locked"
+            || TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(status));
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(status))
+        {
+            targetClosed = true;
+        }
+        else if (status == "under review" || status == "open" || status == "unlocked")
         {
             targetClosed = false;
+        }
+        else if (targetClosed && TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(targetProcessingStatus))
+        {
+            targetClosed = true;
         }
 
         // Deal lock / unlock requests (deal_closed, unlocked, locked) MUST NOT overwrite the operational processing status
@@ -3150,7 +3168,6 @@ public sealed class InternalOperationsController : ControllerBase
             && status != "deal_closed"
             && status != "unlocked"
             && status != "locked";
-        var targetProcessingStatus = request.TargetProcessingStatus?.Trim().ToLowerInvariant();
 
         bool oldDealClosed = false;
         string oldStatus = string.Empty;
@@ -3250,6 +3267,11 @@ public sealed class InternalOperationsController : ControllerBase
 
             default:
                 return BadRequest($"Unsupported service type: {serviceType}");
+        }
+
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(oldStatus) && !targetClosed)
+        {
+            return BadRequest(new { message = "Cannot unlock a deal-cancelled booking." });
         }
 
         await _db.SaveChangesAsync(ct);
@@ -3492,6 +3514,7 @@ public sealed class InternalOperationsController : ControllerBase
             documentNumber = result.DocumentNumber,
             processingStatus = result.ProcessingStatus,
             operationClosed = result.OperationClosed,
+            isDealClosed = result.IsDealClosed,
             recreditedAmount = result.RecreditedAmount,
             approvedSupplierCost = result.ApprovedSupplierCost,
             additionalDeduction = result.AdditionalDeduction,

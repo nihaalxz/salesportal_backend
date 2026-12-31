@@ -42,7 +42,8 @@ public record DealCancelBookingResult(
     long? RecipientId,
     string? Message = null,
     decimal ApprovedSupplierCost = 0m,
-    decimal AdditionalDeduction = 0m
+    decimal AdditionalDeduction = 0m,
+    bool IsDealClosed = false
 );
 
 public record OperatorCompleteVisaWorkResult(
@@ -626,6 +627,10 @@ public sealed class OperationsWriteService : IOperationsWriteService
 
         var normalizedStatus = status.ToLower();
         booking.ProcessingStatus = normalizedStatus;
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(normalizedStatus))
+        {
+            booking.IsDealClosed = true;
+        }
 
         if (normalizedStatus == "completed")
         {
@@ -703,6 +708,10 @@ public sealed class OperationsWriteService : IOperationsWriteService
 
         var normalizedStatus = status.ToLower();
         booking.ProcessingStatus = normalizedStatus;
+        if (TexasPortal.Application.Sales.Services.BookingProcessingStatusPolicy.IsDealCancelledStatus(normalizedStatus))
+        {
+            booking.IsDealClosed = true;
+        }
         booking.UpdatedAt = DateTime.UtcNow;
 
         await _operationalQueueNotificationService.PublishOperationalQueueChangedAsync(
@@ -1376,6 +1385,7 @@ END CATCH;
             {
                 visa.ProcessingStatus = "Deal Cancelled";
                 visa.OperationClosed = true;
+                visa.IsDealClosed = true;
                 visa.ExpectedSupplierCost = approvedGovtFees;
                 visa.RejectionFee = appliedDeduction;
                 visa.Profit = appliedDeduction;
@@ -1396,6 +1406,7 @@ END CATCH;
             {
                 vfs.ProcessingStatus = "Deal Cancelled";
                 vfs.OperationClosed = true;
+                vfs.IsDealClosed = true;
                 vfs.ExpectedSupplierCost = approvedGovtFees;
                 vfs.Profit = appliedDeduction;
                 vfs.UpdatedAt = DateTime.UtcNow;
@@ -1404,6 +1415,7 @@ END CATCH;
             {
                 holiday.ProcessingStatus = "Deal Cancelled";
                 holiday.OperationClosed = true;
+                holiday.IsDealClosed = true;
                 holiday.ExpectedSupplierCost = approvedGovtFees;
                 holiday.Profit = appliedDeduction;
                 if (holiday.Passengers != null && holiday.Passengers.Count > 0)
@@ -1422,6 +1434,7 @@ END CATCH;
             {
                 flight.ProcessingStatus = "Deal Cancelled";
                 flight.OperationClosed = true;
+                flight.IsDealClosed = true;
                 flight.ExpectedSupplierCost = approvedGovtFees;
                 flight.Profit = appliedDeduction;
                 if (flight.Passengers != null && flight.Passengers.Count > 0)
@@ -1440,6 +1453,7 @@ END CATCH;
             {
                 hotel.ProcessingStatus = "Deal Cancelled";
                 hotel.OperationClosed = true;
+                hotel.IsDealClosed = true;
                 hotel.ExpectedSupplierCost = approvedGovtFees;
                 hotel.Profit = appliedDeduction;
                 hotel.UpdatedAt = DateTime.UtcNow;
@@ -1448,6 +1462,7 @@ END CATCH;
             {
                 transport.ProcessingStatus = "Deal Cancelled";
                 transport.OperationClosed = true;
+                transport.IsDealClosed = true;
                 transport.ExpectedSupplierCost = approvedGovtFees;
                 transport.Profit = appliedDeduction;
                 if (transport.Passengers != null && transport.Passengers.Count > 0)
@@ -1466,6 +1481,7 @@ END CATCH;
             {
                 other.ProcessingStatus = "Deal Cancelled";
                 other.OperationClosed = true;
+                other.IsDealClosed = true;
                 other.ExpectedSupplierCost = approvedGovtFees;
                 other.Profit = appliedDeduction;
                 other.UpdatedAt = DateTime.UtcNow;
@@ -1512,7 +1528,8 @@ END CATCH;
                 RecipientType: isAgent ? "agent" : "customer",
                 RecipientId: isAgent ? agentId : headId,
                 ApprovedSupplierCost: approvedGovtFees,
-                AdditionalDeduction: appliedDeduction
+                AdditionalDeduction: appliedDeduction,
+                IsDealClosed: true
             );
         }
 

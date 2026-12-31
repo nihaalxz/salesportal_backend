@@ -24,9 +24,15 @@ public static class BookingProcessingStatusPolicy
         return null;
     }
 
+    public static bool IsDealCancelledStatus(string? existingStatus)
+    {
+        var norm = (existingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
+        return norm == "deal cancelled";
+    }
+
     public static bool IsTerminalProcessingStatus(string? existingStatus)
     {
         var norm = (existingStatus ?? string.Empty).Trim().ToLowerInvariant().Replace("_", " ");
-        return norm is "approved" or "completed" or "success" or "confirmed" or "rejected" or "deal cancelled" or "reject pending";
+        return norm is "approved" or "completed" or "success" or "rejected" or "deal cancelled" or "reject pending";
     }
 }

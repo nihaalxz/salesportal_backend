@@ -166,7 +166,7 @@ public class DealCancellationTests
     }
 
     [Fact]
-    public async Task DealCancelBookingAsync_CustomerPendingVisa_RecreditsHeadAndReceivables_AndKeepsDealClosedUntouched()
+    public async Task DealCancelBookingAsync_CustomerPendingVisa_RecreditsHeadAndReceivables_AndClosesDeal()
     {
         await using var db = CreateInMemoryDb();
         var agentsClient = new FakeAgentsClient();
@@ -207,12 +207,13 @@ public class DealCancellationTests
         Assert.True(res.Success);
         Assert.Equal("Deal Cancelled", res.ProcessingStatus);
         Assert.True(res.OperationClosed);
+        Assert.True(res.IsDealClosed);
         Assert.Equal(120m, res.RecreditedAmount);
 
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(21L);
         Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
         Assert.True(visa.OperationClosed);
-        Assert.False(visa.IsDealClosed);
+        Assert.True(visa.IsDealClosed);
         Assert.Equal(0m, visa.Profit);
 
         var head = await db.HeadsDbSet.FindAsync(10L);
@@ -433,13 +434,17 @@ public class DealCancellationTests
 
         var vfsRes = await svc.DealCancelBookingAsync("vfs", 9, 99, "VFS under review cancel", CancellationToken.None);
         Assert.True(vfsRes.Success);
+        Assert.True(vfsRes.IsDealClosed);
         Assert.Equal(25m, vfsRes.ApprovedSupplierCost);
         Assert.Equal(55m, vfsRes.RecreditedAmount);
+        var vfsEntity = await db.VfsAppointmentsDbSet.FindAsync(9L);
+        Assert.True(vfsEntity!.IsDealClosed);
         var head = await db.HeadsDbSet.FindAsync(30L);
         Assert.Equal(55m, head!.Balance);
 
         var holRes = await svc.DealCancelBookingAsync("holiday", 2, 99, "Approved fee exceeds payable", CancellationToken.None);
         Assert.True(holRes.Success);
+        Assert.True(holRes.IsDealClosed);
         Assert.Equal(120m, holRes.ApprovedSupplierCost);
         Assert.Equal(0m, holRes.RecreditedAmount);
         Assert.Empty(agentsClient.Credits);
@@ -447,6 +452,7 @@ public class DealCancellationTests
         var holiday = await db.HolidayPackagesDbSet.FindAsync(2L);
         Assert.Equal("Deal Cancelled", holiday!.ProcessingStatus);
         Assert.True(holiday.OperationClosed);
+        Assert.True(holiday.IsDealClosed);
         Assert.Equal(120m, holiday.ExpectedSupplierCost);
         Assert.Equal(0m, holiday.Profit);
     }
@@ -851,6 +857,7 @@ public class DealCancellationTests
         var visa = await db.SalesVisaApplicationsDbSet.FindAsync(701L);
         Assert.Equal("Deal Cancelled", visa!.ProcessingStatus);
         Assert.True(visa.OperationClosed);
+        Assert.True(visa.IsDealClosed);
         Assert.Equal(5m, visa.Profit);
 
         var head = await db.HeadsDbSet.FindAsync(80L);

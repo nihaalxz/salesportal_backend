@@ -96,6 +96,7 @@ public class DealCloseAutoStatusAndOpsFilterTests
 
     [Theory]
     [InlineData("Pending", false, "", true, "success", "success")]
+    [InlineData("confirmed", false, "", true, "completed", "completed")]
     [InlineData("Under Review", false, "", true, "completed", "completed")]
     [InlineData("Pending", false, "", true, "approved", "approved")]
     [InlineData("Under Review", false, "", true, null, null)]
@@ -117,6 +118,18 @@ public class DealCloseAutoStatusAndOpsFilterTests
             currentStatus, shouldUpdateDirect, directStatus, targetClosed, targetProcessingStatus);
 
         Assert.Equal(expectedResult, result);
+    }
+
+    [Theory]
+    [InlineData("Deal Cancelled", true)]
+    [InlineData("deal_cancelled", true)]
+    [InlineData(" deal cancelled ", true)]
+    [InlineData("approved", false)]
+    [InlineData("completed", false)]
+    [InlineData(null, false)]
+    public void BookingProcessingStatusPolicy_IdentifiesDealCancelledStatus(string? status, bool expected)
+    {
+        Assert.Equal(expected, BookingProcessingStatusPolicy.IsDealCancelledStatus(status));
     }
 
     [Fact]
