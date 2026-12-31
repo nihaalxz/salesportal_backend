@@ -595,6 +595,9 @@ public sealed class OpenDealEntryResponse
 public sealed class OpenDealsSummaryResponse
 {
     public int TotalOpenDeals { get; set; }
+    public int TotalClosedDeals { get; set; }
+    public int TotalCancelledDeals { get; set; }
+    public int TotalBookings { get; set; }
     public decimal TotalSalesValue { get; set; }
     public decimal TotalExpectedCost { get; set; }
     public decimal TotalExpectedProfit { get; set; }

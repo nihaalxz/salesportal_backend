@@ -170,10 +170,11 @@ public sealed class InternalOperationsController : ControllerBase
         [FromQuery] string? serviceType = null, [FromQuery] string? search = null,
         long? salesmanId = null, [FromQuery] string? paymentStatus = null,
         [FromQuery] DateTime? startDate = null, [FromQuery] DateTime? endDate = null,
+        [FromQuery] string? dealStatus = null,
         CancellationToken ct = default)
     {
         if (page < 1 || pageSize is < 1 or > 1000) return BadRequest("Invalid paging parameters.");
-        var result = await _readService.GetOpenDealsAsync(page, pageSize, serviceType, search, salesmanId, paymentStatus, startDate, endDate, ct);
+        var result = await _readService.GetOpenDealsAsync(page, pageSize, serviceType, search, salesmanId, paymentStatus, startDate, endDate, dealStatus, ct);
         return Ok(result);
     }
 
@@ -184,9 +185,10 @@ public sealed class InternalOperationsController : ControllerBase
         [FromQuery] string? serviceType = null, [FromQuery] string? search = null,
         long? salesmanId = null, [FromQuery] string? paymentStatus = null,
         [FromQuery] DateTime? startDate = null, [FromQuery] DateTime? endDate = null,
+        [FromQuery] string? dealStatus = null,
         CancellationToken ct = default)
     {
-        var result = await _readService.GetOpenDealsSummaryAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, ct);
+        var result = await _readService.GetOpenDealsSummaryAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, dealStatus, ct);
         return Ok(result);
     }
 

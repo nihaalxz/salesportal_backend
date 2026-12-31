@@ -1036,9 +1036,10 @@ public sealed class OperationsReadService : IOperationsReadService
         int page, int pageSize, string? serviceType = null, string? search = null,
         long? salesmanId = null, string? paymentStatus = null,
         DateTime? startDate = null, DateTime? endDate = null,
+        string? dealStatus = null,
         CancellationToken ct = default)
     {
-        var allDeals = await FetchOpenDealsInternalAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, ct);
+        var allDeals = await FetchOpenDealsInternalAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, dealStatus, ct);
 
         var totalCount = allDeals.Count;
         var currentPage = page <= 0 ? 1 : page;
@@ -1052,21 +1053,38 @@ public sealed class OperationsReadService : IOperationsReadService
         return PagedResponse<OpenDealEntryResponse>.Create(pagedItems, totalCount, currentPage, currentPageSize);
     }
 
+    private static bool IsCancelledBooking(string? processingStatus, string? paymentStatus)
+    {
+        return string.Equals(processingStatus, "cancelled", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(processingStatus, "deal_cancelled", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(processingStatus, "deal cancelled", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(paymentStatus, "cancelled", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(processingStatus, "voided", StringComparison.OrdinalIgnoreCase);
+    }
+
     public async Task<OpenDealsSummaryResponse> GetOpenDealsSummaryAsync(
         string? serviceType = null, string? search = null,
         long? salesmanId = null, string? paymentStatus = null,
         DateTime? startDate = null, DateTime? endDate = null,
+        string? dealStatus = null,
         CancellationToken ct = default)
     {
-        var allDeals = await FetchOpenDealsInternalAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, ct);
+        var allDeals = await FetchOpenDealsInternalAsync(serviceType, search, salesmanId, paymentStatus, startDate, endDate, dealStatus, ct);
 
         var breakdown = allDeals
             .GroupBy(x => x.ServiceType)
             .ToDictionary(g => g.Key, g => g.Count());
 
+        int openCount = allDeals.Count(x => !x.IsDealClosed && !IsCancelledBooking(x.ProcessingStatus, x.PaymentStatus));
+        int closedCount = allDeals.Count(x => x.IsDealClosed && !IsCancelledBooking(x.ProcessingStatus, x.PaymentStatus));
+        int cancelledCount = allDeals.Count(x => IsCancelledBooking(x.ProcessingStatus, x.PaymentStatus));
+
         return new OpenDealsSummaryResponse
         {
-            TotalOpenDeals = allDeals.Count,
+            TotalOpenDeals = openCount,
+            TotalClosedDeals = closedCount,
+            TotalCancelledDeals = cancelledCount,
+            TotalBookings = allDeals.Count,
             TotalSalesValue = allDeals.Sum(x => x.PayableAmount),
             TotalExpectedCost = allDeals.Sum(x => x.ExpectedSupplierCost),
             TotalExpectedProfit = allDeals.Sum(x => x.ExpectedProfit),
@@ -1078,6 +1096,7 @@ public sealed class OperationsReadService : IOperationsReadService
         string? serviceType, string? search,
         long? salesmanId, string? paymentStatus,
         DateTime? startDate, DateTime? endDate,
+        string? dealStatus,
         CancellationToken ct)
     {
         using var dbSalesmen = _dbContextFactory.CreateDbContext();
@@ -1085,6 +1104,7 @@ public sealed class OperationsReadService : IOperationsReadService
 
         var st = serviceType?.Trim().ToLowerInvariant();
         bool queryAll = string.IsNullOrWhiteSpace(st) || st == "all";
+        var normalizedDealStatus = string.IsNullOrWhiteSpace(dealStatus) ? "open" : dealStatus.Trim().ToLowerInvariant();
 
         var deals = new List<OpenDealEntryResponse>();
         var term = search?.Trim().ToLower();
@@ -1122,9 +1142,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.FlightBookings.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Passengers)
-                .Where(x => !x.IsDealClosed &&
+                .AsQueryable();
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1183,9 +1219,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.HotelBookings.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Guests)
-                .Where(x => !x.IsDealClosed &&
+                .AsQueryable();
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1257,9 +1309,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.SalesVisaApplications.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Applicants)
-                .Where(x => !x.IsDealClosed &&
+                .AsQueryable();
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.UserId == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1326,10 +1394,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.VfsAppointments.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Applicants)
-                .Where(x => x.DeletedAt == null &&
-                            !x.IsDealClosed &&
+                .Where(x => x.DeletedAt == null);
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1389,10 +1472,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.HolidayPackages.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Passengers)
-                .Where(x => x.DeletedAt == null &&
-                            !x.IsDealClosed &&
+                .Where(x => x.DeletedAt == null);
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1451,10 +1549,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.Transportations.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Passengers)
-                .Where(x => x.DeletedAt == null &&
-                            !x.IsDealClosed &&
+                .Where(x => x.DeletedAt == null);
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);
@@ -1511,10 +1624,25 @@ public sealed class OperationsReadService : IOperationsReadService
             var q = db.OtherServices.AsNoTracking()
                 .Include(x => x.Head)
                 .Include(x => x.Applicants)
-                .Where(x => x.DeletedAt == null &&
-                            !x.IsDealClosed &&
+                .Where(x => x.DeletedAt == null);
+
+            if (normalizedDealStatus == "open")
+            {
+                q = q.Where(x => !x.IsDealClosed &&
                             (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
                             (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "closed")
+            {
+                q = q.Where(x => x.IsDealClosed &&
+                            (x.PaymentStatus == null || x.PaymentStatus.ToLower() != "cancelled") &&
+                            (x.ProcessingStatus == null || (x.ProcessingStatus.ToLower() != "cancelled" && x.ProcessingStatus.ToLower() != "deal_cancelled" && x.ProcessingStatus.ToLower() != "deal cancelled" && x.ProcessingStatus.ToLower() != "voided")));
+            }
+            else if (normalizedDealStatus == "cancelled")
+            {
+                q = q.Where(x => (x.PaymentStatus != null && x.PaymentStatus.ToLower() == "cancelled") ||
+                            (x.ProcessingStatus != null && (x.ProcessingStatus.ToLower() == "cancelled" || x.ProcessingStatus.ToLower() == "deal_cancelled" || x.ProcessingStatus.ToLower() == "deal cancelled" || x.ProcessingStatus.ToLower() == "voided")));
+            }
 
             if (salesmanId.HasValue) q = q.Where(x => x.CreatedBy == salesmanId.Value);
             if (pStatus != null) q = q.Where(x => x.PaymentStatus != null && x.PaymentStatus.ToLower() == pStatus);

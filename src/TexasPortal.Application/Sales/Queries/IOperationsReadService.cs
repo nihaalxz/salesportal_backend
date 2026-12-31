@@ -22,11 +22,13 @@ public interface IOperationsReadService
         int page, int pageSize, string? serviceType = null, string? search = null,
         long? salesmanId = null, string? paymentStatus = null,
         System.DateTime? startDate = null, System.DateTime? endDate = null,
+        string? dealStatus = null,
         CancellationToken ct = default);
     Task<OpenDealsSummaryResponse> GetOpenDealsSummaryAsync(
         string? serviceType = null, string? search = null,
         long? salesmanId = null, string? paymentStatus = null,
         System.DateTime? startDate = null, System.DateTime? endDate = null,
+        string? dealStatus = null,
         CancellationToken ct = default);
 
     Task<VisaApplicationDetailResponse?> GetVisaApplicationByIdAsync(
