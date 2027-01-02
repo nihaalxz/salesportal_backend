@@ -19,6 +19,7 @@ namespace TexasPortal.UnitTests.Sales
         private class FakeAgentsApiClient : IAgentsApiClient
         {
             public BookingSupplierPaymentSummary? SupplierPaymentSummary { get; set; }
+            public Func<string, string, (bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)>? OnCheckSalesReturn { get; set; }
 
             public Task<BookingSupplierPaymentSummary?> GetBookingSupplierPaymentsAsync(string serviceType, string externalReference, CancellationToken ct = default)
             {
@@ -27,6 +28,10 @@ namespace TexasPortal.UnitTests.Sales
 
             public Task<(bool HasReturn, decimal? ReturnAmount, bool HasPurchaseReturn, decimal? PurchaseReturnAmount)> CheckSalesReturnAsync(string serviceType, string searchRef, CancellationToken ct = default)
             {
+                if (OnCheckSalesReturn != null)
+                {
+                    return Task.FromResult(OnCheckSalesReturn(serviceType, searchRef));
+                }
                 return Task.FromResult((false, (decimal?)null, false, (decimal?)null));
             }
 
@@ -480,6 +485,76 @@ namespace TexasPortal.UnitTests.Sales
             Assert.Equal(20.000m, decProfit);
             Assert.Empty(novRecords);
             Assert.Single(decRecords);
+        }
+
+        [Fact]
+        public async Task FinalizeOrUpdateProfitAsync_WithPurchaseAndPartialSalesReturns_UpdatesNetCostAndLossAccurately()
+        {
+            using var db = CreateInMemoryDbContext();
+
+            // Example: 100 Payable, 90 Supplier Paid, 80 Purchase Return (Net Cost = 10), 70 Sales Return (Net Rev = 30) => Profit = 20
+            decimal currentSalesReturnByDoc = 70.000m;
+            var fakeClient = new FakeAgentsApiClient
+            {
+                SupplierPaymentSummary = new BookingSupplierPaymentSummary(
+                    ServiceType: "Flight",
+                    ExternalReference: "1201",
+                    ApprovedTotal: 10.000m,
+                    Payments: new List<ApprovedSupplierPaymentItem>
+                    {
+                        new(1, 90.000m, "TXSPAY-1201", "Airline ticket payment", "approved", DateTime.UtcNow)
+                    }
+                ),
+                OnCheckSalesReturn = (_, refStr) =>
+                    string.Equals(refStr, "TXSFLT001201", StringComparison.OrdinalIgnoreCase)
+                        ? (true, currentSalesReturnByDoc, true, 80.000m)
+                        : (false, null, false, null)
+            };
+
+            var user = new User
+            {
+                Id = 31,
+                Name = "Salesman Returns",
+                Email = "sales31@texas.com",
+                Password = "hash",
+                UserType = "Salesman",
+                ProfitGenerated = 0m
+            };
+            db.Users.Add(user);
+
+            db.FlightBookings.Add(new FlightBooking
+            {
+                Id = 1201,
+                UserId = 31,
+                DocumentNumber = "TXSFLT001201",
+                FromLocation = "BAH",
+                ToLocation = "DXB",
+                PaymentMethod = "credit",
+                PayableAmount = 100.000m,
+                ExpectedSupplierCost = 90.000m,
+                Profit = 10.000m,
+                ProcessingStatus = "completed",
+                IsDealClosed = true,
+                IsInhouse = false,
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(default);
+
+            var service = new SalesmanProfitService(db, fakeClient, NullLogger<SalesmanProfitService>.Instance);
+
+            var first = await service.FinalizeOrUpdateProfitAsync("Flight", 1201);
+            Assert.NotNull(first);
+            Assert.Equal(10.000m, first.FinalSupplierCost);
+            Assert.Equal(20.000m, first.ProfitAmount);
+            Assert.Equal(20.000m, (await db.Users.FirstAsync(u => u.Id == 31)).ProfitGenerated);
+
+            // Second partial sales return increases total SalesReturns from 70.000 to 95.000 => Profit = (100 - 10) - 95 = -5.000
+            currentSalesReturnByDoc = 95.000m;
+            var second = await service.FinalizeOrUpdateProfitAsync("Flight", 1201);
+            Assert.NotNull(second);
+            Assert.Equal(-5.000m, second.ProfitAmount);
+            Assert.Equal(-5.000m, (await db.Users.FirstAsync(u => u.Id == 31)).ProfitGenerated);
+            Assert.Single(await db.SalesmanProfitAdjustments.ToListAsync());
         }
     }
 }

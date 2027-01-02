@@ -80,9 +80,12 @@ public sealed class OperationsReadService : IOperationsReadService
         var transportQuery = dbTransports.Transportations.AsNoTracking().Include(x => x.Head).Include(x => x.Passengers).Where(x => x.CreatedBy == salesmanId && x.DeletedAt == null);
         var othersQuery = dbOthers.OtherServices.AsNoTracking().Include(x => x.Head).Include(x => x.Applicants).Where(x => x.CreatedBy == salesmanId && x.DeletedAt == null);
 
-        if (startDate.HasValue)
+        var normStart = startDate.HasValue ? NormalizeDateBound(startDate.Value, isEnd: false) : (DateTime?)null;
+        var normEnd = endDate.HasValue ? NormalizeDateBound(endDate.Value, isEnd: true) : (DateTime?)null;
+
+        if (normStart.HasValue)
         {
-            var s = startDate.Value;
+            var s = normStart.Value;
             flightsQuery = flightsQuery.Where(x => x.CreatedAt >= s);
             hotelsQuery = hotelsQuery.Where(x => x.CreatedAt >= s);
             visasQuery = visasQuery.Where(x => x.CreatedAt >= s);
@@ -92,13 +95,9 @@ public sealed class OperationsReadService : IOperationsReadService
             othersQuery = othersQuery.Where(x => x.CreatedAt >= s);
         }
 
-        if (endDate.HasValue)
+        if (normEnd.HasValue)
         {
-            var e = endDate.Value;
-            if (e.TimeOfDay == TimeSpan.Zero)
-            {
-                e = e.Date.AddDays(1).AddTicks(-1);
-            }
+            var e = normEnd.Value;
             flightsQuery = flightsQuery.Where(x => x.CreatedAt <= e);
             hotelsQuery = hotelsQuery.Where(x => x.CreatedAt <= e);
             visasQuery = visasQuery.Where(x => x.CreatedAt <= e);
@@ -306,9 +305,12 @@ public sealed class OperationsReadService : IOperationsReadService
         var transportQuery = dbTransports.Transportations.AsNoTracking().Where(x => x.DeletedAt == null);
         var othersQuery = dbOthers.OtherServices.AsNoTracking().Where(x => x.DeletedAt == null);
 
-        if (startDate.HasValue)
+        var normStart = startDate.HasValue ? NormalizeDateBound(startDate.Value, isEnd: false) : (DateTime?)null;
+        var normEnd = endDate.HasValue ? NormalizeDateBound(endDate.Value, isEnd: true) : (DateTime?)null;
+
+        if (normStart.HasValue)
         {
-            var s = startDate.Value;
+            var s = normStart.Value;
             flightsQuery = flightsQuery.Where(x => x.CreatedAt >= s);
             hotelsQuery = hotelsQuery.Where(x => x.CreatedAt >= s);
             visasQuery = visasQuery.Where(x => x.CreatedAt >= s);
@@ -318,13 +320,9 @@ public sealed class OperationsReadService : IOperationsReadService
             othersQuery = othersQuery.Where(x => x.CreatedAt >= s);
         }
 
-        if (endDate.HasValue)
+        if (normEnd.HasValue)
         {
-            var e = endDate.Value;
-            if (e.TimeOfDay == TimeSpan.Zero)
-            {
-                e = e.Date.AddDays(1).AddTicks(-1);
-            }
+            var e = normEnd.Value;
             flightsQuery = flightsQuery.Where(x => x.CreatedAt <= e);
             hotelsQuery = hotelsQuery.Where(x => x.CreatedAt <= e);
             visasQuery = visasQuery.Where(x => x.CreatedAt <= e);
@@ -432,6 +430,55 @@ public sealed class OperationsReadService : IOperationsReadService
         return all;
     }
 
+    private static DateTime NormalizeDateBound(DateTime dt, bool isEnd)
+    {
+        if (dt.Kind == DateTimeKind.Utc) return dt;
+        if (dt.Kind == DateTimeKind.Local) return dt.ToUniversalTime();
+        return isEnd && dt.TimeOfDay == TimeSpan.Zero ? dt.Date.AddDays(1).AddTicks(-1) : dt;
+    }
+
+    private static bool IsCancelledOrRejectedStatus(string? processingStatus, string? paymentStatus)
+    {
+        if (string.Equals(paymentStatus, "cancelled", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (string.IsNullOrWhiteSpace(processingStatus))
+            return false;
+
+        var norm = processingStatus.Trim().ToLowerInvariant().Replace("_", " ");
+        return norm is "cancelled" or "deal cancelled" or "voided" or "rejected";
+    }
+
+    private static (decimal RealizedSales, decimal RealizedCost) ComputeRealizedSaleAndCost(
+        decimal payableAmount,
+        decimal netSupplierCost,
+        decimal profitAmount,
+        Domain.Enums.ProfitType profitType,
+        decimal salesReturnAdjustment,
+        decimal otherAdjustment)
+    {
+        // On cancelled/deal-cancelled/rejected deals, refunded payable amounts are not revenue:
+        // only retained cost + retained fee/deduction stays in realized revenue so Revenue - Cost = Profit.
+        if (profitType == Domain.Enums.ProfitType.Rejection)
+        {
+            var rawRetained = netSupplierCost + profitAmount;
+            if (rawRetained >= 0m)
+            {
+                return (rawRetained, netSupplierCost);
+            }
+            return (0m, netSupplierCost - rawRetained);
+        }
+
+        // Normal deals: net out SalesReturn adjustments (stored negative) and any positive/negative manual adjustments.
+        var rawSales = payableAmount + salesReturnAdjustment + (otherAdjustment > 0m ? otherAdjustment : 0m);
+        var rawCost = netSupplierCost + (otherAdjustment < 0m ? -otherAdjustment : 0m);
+        if (rawSales < 0m)
+        {
+            return (0m, rawCost - rawSales);
+        }
+        return (rawSales, rawCost);
+    }
+
     public async Task<TexasPortal.Contracts.Sales.Performance.OperationalBookingFinancialsSummaryResponse> GetBookingFinancialsSummaryAsync(
         DateTime? startDate = null,
         DateTime? endDate = null,
@@ -439,7 +486,10 @@ public sealed class OperationsReadService : IOperationsReadService
         long? salesmanId = null,
         CancellationToken ct = default)
     {
-        var allBookings = await GetAllBookingsFinancialsAsync(startDate, endDate, ct);
+        var normStart = startDate.HasValue ? NormalizeDateBound(startDate.Value, isEnd: false) : (DateTime?)null;
+        var normEnd = endDate.HasValue ? NormalizeDateBound(endDate.Value, isEnd: true) : (DateTime?)null;
+
+        var allBookings = await GetAllBookingsFinancialsAsync(normStart, normEnd, ct);
 
         if (salesmanId.HasValue)
         {
@@ -493,37 +543,67 @@ public sealed class OperationsReadService : IOperationsReadService
         var isClosedOnly = string.Equals(dealStatus, "closed_only", StringComparison.OrdinalIgnoreCase);
         var isOpenOnly = string.Equals(dealStatus, "open_only", StringComparison.OrdinalIgnoreCase);
 
-        if (isClosedOnly)
-        {
-            allBookings = allBookings.Where(b => b.IsDealClosed).ToList();
-        }
-        else if (isOpenOnly)
-        {
-            allBookings = allBookings.Where(b => !b.IsDealClosed).ToList();
-        }
-
         using var dbProfit = _dbContextFactory.CreateDbContext();
         var profitQuery = dbProfit.SalesmanProfitRecords.AsNoTracking().Where(x => x.IsFinal);
-        if (startDate.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= startDate.Value);
-        if (endDate.HasValue)
-        {
-            var eProfit = endDate.Value;
-            if (eProfit.TimeOfDay == TimeSpan.Zero) eProfit = eProfit.Date.AddDays(1).AddTicks(-1);
-            profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) <= eProfit);
-        }
+        if (normStart.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= normStart.Value);
+        if (normEnd.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) <= normEnd.Value);
         if (salesmanId.HasValue) profitQuery = profitQuery.Where(x => x.SalesmanId == salesmanId.Value);
-        var finalProfitRecords = await profitQuery
-            .Select(x => new {
-                x.SalesmanId,
-                x.BookingType,
-                x.BookingId,
-                x.DocumentNumber,
-                x.ProfitAmount,
-                x.FinalSupplierCost,
-                x.AccountsApprovedTotal,
-                x.PayableAmount
-            })
-            .ToListAsync(ct);
+
+        var finalProfitRecords = isOpenOnly
+            ? new List<FinalizedProfitProjection>()
+            : await profitQuery
+                .Select(x => new FinalizedProfitProjection(
+                    x.Id,
+                    x.SalesmanId,
+                    x.BookingType,
+                    x.BookingId,
+                    x.DocumentNumber,
+                    x.ProfitAmount,
+                    x.FinalSupplierCost,
+                    x.AccountsApprovedTotal,
+                    x.PayableAmount,
+                    x.ProfitType))
+                .ToListAsync(ct);
+
+        var finalRecordIds = finalProfitRecords.Select(x => x.Id).ToList();
+        var adjLookup = new Dictionary<long, (decimal SalesReturnAdj, decimal OtherAdj)>();
+        if (finalRecordIds.Count > 0)
+        {
+            var adjRows = await dbProfit.SalesmanProfitAdjustments
+                .AsNoTracking()
+                .Where(a => finalRecordIds.Contains(a.SalesmanProfitRecordId))
+                .GroupBy(a => a.SalesmanProfitRecordId)
+                .Select(g => new
+                {
+                    RecordId = g.Key,
+                    SalesReturnAdj = g.Where(a => a.AdjustmentType == Domain.Enums.SalesmanProfitAdjustmentType.SalesReturn).Sum(a => a.Amount),
+                    OtherAdj = g.Where(a => a.AdjustmentType != Domain.Enums.SalesmanProfitAdjustmentType.SalesReturn &&
+                                            a.AdjustmentType != Domain.Enums.SalesmanProfitAdjustmentType.RejectionProfit).Sum(a => a.Amount)
+                })
+                .ToListAsync(ct);
+
+            foreach (var row in adjRows)
+            {
+                adjLookup[row.RecordId] = (row.SalesReturnAdj, row.OtherAdj);
+            }
+        }
+
+        // Track all finalized keys (including deals closed after normEnd) so Open Deals Est. only includes truly open deals.
+        var allFinalizedIdKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var allFinalizedDocKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!isClosedOnly)
+        {
+            var allFinalKeysQuery = dbProfit.SalesmanProfitRecords.AsNoTracking().Where(x => x.IsFinal);
+            if (salesmanId.HasValue) allFinalKeysQuery = allFinalKeysQuery.Where(x => x.SalesmanId == salesmanId.Value);
+            var keyRows = await allFinalKeysQuery
+                .Select(x => new { x.BookingType, x.BookingId, x.DocumentNumber })
+                .ToListAsync(ct);
+            foreach (var k in keyRows)
+            {
+                if (k.BookingId > 0) allFinalizedIdKeys.Add($"{k.BookingType}:{k.BookingId}");
+                if (!string.IsNullOrWhiteSpace(k.DocumentNumber)) allFinalizedDocKeys.Add($"{k.BookingType}:{k.DocumentNumber.Trim()}");
+            }
+        }
 
         var serviceDefinitions = new (string Type, string Label)[]
         {
@@ -536,124 +616,90 @@ public sealed class OperationsReadService : IOperationsReadService
             ("Other", "Other Services")
         };
 
-        var profitById = new Dictionary<string, (decimal Profit, decimal Cost, decimal Sales)>(StringComparer.OrdinalIgnoreCase);
-        var profitByDoc = new Dictionary<string, (decimal Profit, decimal Cost, decimal Sales)>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var r in finalProfitRecords)
-        {
-            var approvedCost = r.AccountsApprovedTotal ?? r.FinalSupplierCost;
-            if (r.BookingId > 0)
-            {
-                profitById[$"{r.BookingType}:{r.BookingId}"] = (r.ProfitAmount, approvedCost, r.PayableAmount);
-            }
-            if (!string.IsNullOrWhiteSpace(r.DocumentNumber))
-            {
-                profitByDoc[$"{r.BookingType}:{r.DocumentNumber.Trim()}"] = (r.ProfitAmount, approvedCost, r.PayableAmount);
-            }
-        }
-
         var serviceBreakdown = new List<TexasPortal.Contracts.Sales.Performance.ServiceBookingFinancialItem>();
+        int totalBookings = 0;
 
         foreach (var def in serviceDefinitions)
         {
-            var items = allBookings.Where(x => x.ServiceType == def.Type).ToList();
-            var sales = items.Sum(x => x.PayableAmount);
-            
-            decimal cost = 0m;
-            decimal finalProfit = 0m;
-            decimal grossProfit = 0m;
-            var matchedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var item in items)
+            if (isOpenOnly)
             {
-                var idKey = $"{item.ServiceType}:{item.BookingId}";
-                var docKey = !string.IsNullOrWhiteSpace(item.DocumentNumber) ? $"{item.ServiceType}:{item.DocumentNumber.Trim()}" : null;
+                var openItems = allBookings
+                    .Where(x => x.ServiceType == def.Type &&
+                                !x.IsDealClosed &&
+                                !IsCancelledOrRejectedStatus(x.ProcessingStatus, x.PaymentStatus) &&
+                                !allFinalizedIdKeys.Contains($"{x.ServiceType}:{x.BookingId}") &&
+                                (string.IsNullOrWhiteSpace(x.DocumentNumber) || !allFinalizedDocKeys.Contains($"{x.ServiceType}:{x.DocumentNumber.Trim()}")))
+                    .ToList();
 
-                (decimal Profit, decimal Cost, decimal Sales)? match = null;
-                if (profitById.TryGetValue(idKey, out var byId))
-                {
-                    match = byId;
-                    matchedKeys.Add(idKey);
-                    if (docKey != null) matchedKeys.Add(docKey);
-                }
-                else if (docKey != null && profitByDoc.TryGetValue(docKey, out var byDoc))
-                {
-                    match = byDoc;
-                    matchedKeys.Add(idKey);
-                    matchedKeys.Add(docKey);
-                }
+                var sales = openItems.Sum(x => x.PayableAmount);
+                var cost = openItems.Sum(x => x.ExpectedSupplierCost);
+                var estProfit = openItems.Sum(x => x.ExpectedProfit);
 
-                if (isOpenOnly)
+                totalBookings += openItems.Count;
+                serviceBreakdown.Add(new TexasPortal.Contracts.Sales.Performance.ServiceBookingFinancialItem
                 {
-                    cost += item.ExpectedSupplierCost;
-                    grossProfit += item.ExpectedProfit;
-                    finalProfit += 0m;
-                }
-                else if (isClosedOnly)
-                {
-                    if (match.HasValue)
-                    {
-                        cost += match.Value.Cost;
-                        finalProfit += match.Value.Profit;
-                        grossProfit += match.Value.Profit;
-                    }
-                    else
-                    {
-                        cost += item.ExpectedSupplierCost;
-                        // Unapproved/non-finalized deals must not have their estimated profit counted as finalized profit
-                        finalProfit += 0m;
-                        grossProfit += item.ExpectedProfit;
-                    }
-                }
-                else
-                {
-                    // "all" deal status
-                    if (match.HasValue)
-                    {
-                        cost += match.Value.Cost;
-                        finalProfit += match.Value.Profit;
-                        grossProfit += match.Value.Profit;
-                    }
-                    else
-                    {
-                        cost += item.ExpectedSupplierCost;
-                        grossProfit += item.ExpectedProfit;
-                        // Only finalized (cost-approved) records contribute to finalProfit
-                        finalProfit += 0m;
-                    }
-                }
+                    ServiceType = def.Type,
+                    ServiceLabel = def.Label,
+                    BookingCount = openItems.Count,
+                    SalesAmount = sales,
+                    CostAmount = cost,
+                    ProfitAmount = estProfit,
+                    FinalProfitAmount = 0m
+                });
+                continue;
             }
 
-            // Include finalized profit records closed in this period whose bookings were created in an earlier period
-            if (!isOpenOnly)
-            {
-                foreach (var r in finalProfitRecords.Where(x => string.Equals(x.BookingType, def.Type, StringComparison.OrdinalIgnoreCase)))
-                {
-                    var idKey = $"{r.BookingType}:{r.BookingId}";
-                    var docKey = !string.IsNullOrWhiteSpace(r.DocumentNumber) ? $"{r.BookingType}:{r.DocumentNumber.Trim()}" : null;
+            // "all" or "closed_only": realized Revenue, COGS, BookingCount, and FinalProfit come from finalized records in [normStart, normEnd].
+            var finalizedItems = finalProfitRecords
+                .Where(x => string.Equals(x.BookingType, def.Type, StringComparison.OrdinalIgnoreCase))
+                .ToList();
 
-                    bool alreadyCounted = matchedKeys.Contains(idKey) || (docKey != null && matchedKeys.Contains(docKey));
-                    if (!alreadyCounted)
-                    {
-                        finalProfit += r.ProfitAmount;
-                        grossProfit += r.ProfitAmount;
-                    }
-                }
+            decimal salesSum = 0m;
+            decimal costSum = 0m;
+            decimal finalProfitSum = 0m;
+
+            foreach (var r in finalizedItems)
+            {
+                var netSupplierCost = r.AccountsApprovedTotal ?? r.FinalSupplierCost;
+                var (srAdj, otherAdj) = adjLookup.TryGetValue(r.Id, out var adj) ? adj : (0m, 0m);
+                var (realizedSales, realizedCost) = ComputeRealizedSaleAndCost(
+                    r.PayableAmount,
+                    netSupplierCost,
+                    r.ProfitAmount,
+                    r.ProfitType,
+                    srAdj,
+                    otherAdj);
+
+                salesSum += realizedSales;
+                costSum += realizedCost;
+                finalProfitSum += r.ProfitAmount;
             }
 
+            decimal openEstimatedProfit = 0m;
+            if (!isClosedOnly)
+            {
+                openEstimatedProfit = allBookings
+                    .Where(x => x.ServiceType == def.Type &&
+                                !x.IsDealClosed &&
+                                !IsCancelledOrRejectedStatus(x.ProcessingStatus, x.PaymentStatus) &&
+                                !allFinalizedIdKeys.Contains($"{x.ServiceType}:{x.BookingId}") &&
+                                (string.IsNullOrWhiteSpace(x.DocumentNumber) || !allFinalizedDocKeys.Contains($"{x.ServiceType}:{x.DocumentNumber.Trim()}")))
+                    .Sum(x => x.ExpectedProfit);
+            }
+
+            totalBookings += finalizedItems.Count;
             serviceBreakdown.Add(new TexasPortal.Contracts.Sales.Performance.ServiceBookingFinancialItem
             {
                 ServiceType = def.Type,
                 ServiceLabel = def.Label,
-                BookingCount = items.Count,
-                SalesAmount = sales,
-                CostAmount = cost,
-                ProfitAmount = grossProfit,
-                FinalProfitAmount = finalProfit
+                BookingCount = finalizedItems.Count,
+                SalesAmount = salesSum,
+                CostAmount = costSum,
+                ProfitAmount = finalProfitSum + openEstimatedProfit,
+                FinalProfitAmount = finalProfitSum
             });
         }
 
-        var totalBookings = allBookings.Count;
         var totalSales = serviceBreakdown.Sum(x => x.SalesAmount);
         var totalCost = serviceBreakdown.Sum(x => x.CostAmount);
         var totalProfit = serviceBreakdown.Sum(x => x.ProfitAmount);
@@ -662,8 +708,8 @@ public sealed class OperationsReadService : IOperationsReadService
 
         return new TexasPortal.Contracts.Sales.Performance.OperationalBookingFinancialsSummaryResponse
         {
-            StartDate = startDate,
-            EndDate = endDate,
+            StartDate = normStart ?? startDate,
+            EndDate = normEnd ?? endDate,
             DealStatus = dealStatus ?? "all",
             SalesmanId = salesmanId,
             TotalBookingsCount = totalBookings,
@@ -675,6 +721,18 @@ public sealed class OperationsReadService : IOperationsReadService
             ServiceBreakdown = serviceBreakdown
         };
     }
+
+    private sealed record FinalizedProfitProjection(
+        long Id,
+        long SalesmanId,
+        string BookingType,
+        long BookingId,
+        string? DocumentNumber,
+        decimal ProfitAmount,
+        decimal FinalSupplierCost,
+        decimal? AccountsApprovedTotal,
+        decimal PayableAmount,
+        Domain.Enums.ProfitType ProfitType);
 
     public async Task<IEnumerable<SalesmanReportResponse>> GetSalesmenReportAsync(DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default)
     {
@@ -774,11 +832,14 @@ public sealed class OperationsReadService : IOperationsReadService
 
         using var dbProfit = _dbContextFactory.CreateDbContext();
         var profitQuery = dbProfit.SalesmanProfitRecords.AsNoTracking().Where(x => x.IsFinal);
-        if (startDate.HasValue) profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= startDate.Value);
+        if (startDate.HasValue)
+        {
+            var sProfit = NormalizeDateBound(startDate.Value, isEnd: false);
+            profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) >= sProfit);
+        }
         if (endDate.HasValue)
         {
-            var eProfit = endDate.Value;
-            if (eProfit.TimeOfDay == TimeSpan.Zero) eProfit = eProfit.Date.AddDays(1).AddTicks(-1);
+            var eProfit = NormalizeDateBound(endDate.Value, isEnd: true);
             profitQuery = profitQuery.Where(x => (x.FinalizedAt ?? x.UpdatedAt) <= eProfit);
         }
         var finalProfitRecords = await profitQuery

@@ -3031,6 +3031,88 @@ public sealed class InternalOperationsController : ControllerBase
         return Ok(response);
     }
 
+    [HttpGet("resolve-booking-ref")]
+    public async Task<IActionResult> ResolveBookingRef(
+        [FromQuery] string? serviceType,
+        [FromQuery] string? externalReference,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(externalReference))
+            return Ok(new { BookingId = (string?)null, DocumentNumber = (string?)null });
+
+        var trimmedRef = externalReference.Trim();
+        long.TryParse(trimmedRef, out var parsedId);
+        var serviceKey = (serviceType ?? string.Empty).ToLowerInvariant().Replace("_", "").Trim();
+
+        async Task<IActionResult> RespondOrEmpty<T>(IQueryable<T> query, System.Func<T, (long Id, string? DocumentNumber)> map)
+        {
+            var hit = await query.FirstOrDefaultAsync(ct);
+            if (hit == null)
+                return Ok(new { BookingId = (string?)null, DocumentNumber = (string?)null });
+            var (id, doc) = map(hit);
+            return Ok(new { BookingId = id.ToString(), DocumentNumber = doc });
+        }
+
+        if (serviceKey.Contains("visa") && !serviceKey.Contains("vfs"))
+        {
+            return await RespondOrEmpty(
+                _db.SalesVisaApplications.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("vfs"))
+        {
+            return await RespondOrEmpty(
+                _db.VfsAppointments.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("flight"))
+        {
+            return await RespondOrEmpty(
+                _db.FlightBookings.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("hotel"))
+        {
+            return await RespondOrEmpty(
+                _db.HotelBookings.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("holiday") || serviceKey.Contains("package"))
+        {
+            return await RespondOrEmpty(
+                _db.HolidayPackages.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("transport"))
+        {
+            return await RespondOrEmpty(
+                _db.Transportations.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+        if (serviceKey.Contains("other"))
+        {
+            return await RespondOrEmpty(
+                _db.OtherServices.AsNoTracking()
+                    .Where(x => (parsedId > 0 && x.Id == parsedId) || x.DocumentNumber == trimmedRef)
+                    .Select(x => new { x.Id, x.DocumentNumber }),
+                x => (x.Id, x.DocumentNumber));
+        }
+
+        return Ok(new { BookingId = (string?)null, DocumentNumber = (string?)null });
+    }
+
     [HttpPost("batch-processing-statuses")]
     public async Task<IActionResult> GetBatchProcessingStatuses([FromBody] List<BatchProcessingStatusLookupItem>? items, CancellationToken ct)
     {

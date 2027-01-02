@@ -254,12 +254,18 @@ public class SalesmanProfitService : ISalesmanProfitService
             await _db.SaveChangesAsync(ct);
         }
 
-        // Also check if any Sales Return exists in Accounts Portal to sync as SalesmanProfitAdjustment if not already present
+        // Also check if any Sales Return exists in Accounts Portal to sync as SalesmanProfitAdjustment (updating amount when additional partial returns arrive)
         var (hasSalesReturn, salesReturnAmount, _, _) = await _agentsApiClient.CheckSalesReturnAsync(normType, searchRef, ct);
+        if (!hasSalesReturn && !string.IsNullOrWhiteSpace(docNo) && !string.Equals(docNo, searchRef, StringComparison.OrdinalIgnoreCase))
+        {
+            (hasSalesReturn, salesReturnAmount, _, _) = await _agentsApiClient.CheckSalesReturnAsync(normType, docNo, ct);
+        }
+
+        var srKey = $"SALES-RETURN-{normType}-{record.BookingId}";
+        var existingSrAdj = await _db.SalesmanProfitAdjustments.FirstOrDefaultAsync(a => a.IdempotencyKey == srKey, ct);
         if (hasSalesReturn && salesReturnAmount.HasValue && salesReturnAmount.Value > 0m)
         {
-            var srKey = $"SALES-RETURN-{normType}-{record.BookingId}";
-            var existingSrAdj = await _db.SalesmanProfitAdjustments.FirstOrDefaultAsync(a => a.IdempotencyKey == srKey, ct);
+            var expectedAdjAmount = -salesReturnAmount.Value;
             if (existingSrAdj == null)
             {
                 var srAdj = new SalesmanProfitAdjustment
@@ -270,9 +276,9 @@ public class SalesmanProfitService : ISalesmanProfitService
                     BookingId = record.BookingId,
                     DocumentNumber = record.DocumentNumber,
                     AdjustmentType = SalesmanProfitAdjustmentType.SalesReturn,
-                    Amount = -salesReturnAmount.Value, // Negative sign for Sales Return
+                    Amount = expectedAdjAmount, // Negative sign for Sales Return
                     ReferenceType = "SalesReturn",
-                    ReferenceId = searchRef,
+                    ReferenceId = !string.IsNullOrWhiteSpace(docNo) ? docNo : searchRef,
                     IdempotencyKey = srKey,
                     Description = $"Sales Return refund of {salesReturnAmount.Value} BHD",
                     CreatedAt = DateTime.UtcNow
@@ -280,6 +286,18 @@ public class SalesmanProfitService : ISalesmanProfitService
                 _db.SalesmanProfitAdjustments.Add(srAdj);
                 await _db.SaveChangesAsync(ct);
             }
+            else if (existingSrAdj.Amount != expectedAdjAmount)
+            {
+                existingSrAdj.Amount = expectedAdjAmount;
+                existingSrAdj.Description = $"Sales Return refund of {salesReturnAmount.Value} BHD";
+                await _db.SaveChangesAsync(ct);
+            }
+        }
+        else if (existingSrAdj != null && existingSrAdj.Amount != 0m)
+        {
+            existingSrAdj.Amount = 0m;
+            existingSrAdj.Description = "Sales Return adjustment cleared (no approved returns found)";
+            await _db.SaveChangesAsync(ct);
         }
 
         // Recalculate Final Profit
